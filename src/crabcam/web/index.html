@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CrabCam</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🦀</text></svg>">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="logo">🦀</span> CrabCam</div>
+    <nav>
+      <a href="#live" data-page="live">Live</a>
+      <a href="#people" data-page="people">People</a>
+      <a href="#attendance" data-page="attendance">Attendance</a>
+      <a href="#review" data-page="review">Review <span id="review-count" class="badge hidden"></span></a>
+    </nav>
+    <div class="status" id="status">connecting…</div>
+  </header>
+
+  <main>
+    <!-- LIVE: kiosk view -->
+    <section id="page-live" class="page">
+      <div class="live-grid">
+        <div class="video-wrap">
+          <img id="video" src="/video" alt="Live camera">
+          <div id="camera-msg" class="camera-msg hidden"></div>
+          <div id="debug" class="debug hidden">
+            <div class="debug-head">Debug (read-only) · rule <b id="dbg-rule"></b> · T_ABS <b id="dbg-tabs"></b> · LEAD <b id="dbg-lead"></b> · <span id="dbg-perf"></span></div>
+            <table>
+              <thead><tr><th>Track</th><th>State</th><th>Name</th><th>Best</th><th>Runner-up</th><th>Lead</th><th>Votes</th><th>Quality</th><th>Resets</th></tr></thead>
+              <tbody id="dbg-rows"></tbody>
+            </table>
+          </div>
+        </div>
+        <aside class="side">
+          <div class="card">
+            <h2>Add a person</h2>
+            <p class="muted">Upload one clear photo. They're recognized as soon as they're in view. No training.</p>
+            <div class="uploader" data-mode="enroll"></div>
+          </div>
+          <div class="card">
+            <h2>Who is this?</h2>
+            <p class="muted">Match a photo against the roster. Writes nothing.</p>
+            <div class="uploader" data-mode="identify"></div>
+          </div>
+          <div class="card grow">
+            <h2>Checked in today <span id="present-count" class="pill"></span></h2>
+            <ul id="present-list" class="present-list"></ul>
+          </div>
+          <label class="toggle"><input type="checkbox" id="debug-toggle"> Show debug overlay <span class="muted">(D)</span></label>
+        </aside>
+      </div>
+    </section>
+
+    <!-- PEOPLE -->
+    <section id="page-people" class="page hidden">
+      <div class="page-head">
+        <h1>People <span id="people-count" class="pill"></span></h1>
+      </div>
+      <div class="people-layout">
+        <div class="side">
+          <div class="card">
+            <h2>Add a person</h2>
+            <div class="uploader" data-mode="enroll"></div>
+          </div>
+          <div class="card">
+            <h2>Add from the camera</h2>
+            <p class="muted">Stand in front of the camera, alone, facing it. Takes the largest face in view.</p>
+            <div class="row">
+              <input type="text" id="cam-name" placeholder="Name" autocomplete="off">
+              <button id="cam-btn" class="btn">Snapshot</button>
+            </div>
+          </div>
+        </div>
+        <div id="people-grid" class="people-grid"></div>
+      </div>
+    </section>
+
+    <!-- ATTENDANCE -->
+    <section id="page-attendance" class="page hidden">
+      <div class="page-head">
+        <h1>Attendance</h1>
+        <div class="actions">
+          <select id="meeting-select"></select>
+          <a id="csv-link" class="btn" href="/api/attendance.csv">Export CSV</a>
+        </div>
+      </div>
+      <div class="card">
+        <div class="row">
+          <select id="mark-person"></select>
+          <button id="mark-btn" class="btn">Mark present</button>
+          <span class="muted">For anyone the camera missed.</span>
+        </div>
+      </div>
+      <table class="table">
+        <thead><tr><th></th><th>Name</th><th>First seen</th><th>Last seen</th><th>Score</th><th>How</th><th></th></tr></thead>
+        <tbody id="attendance-rows"></tbody>
+      </table>
+      <p id="attendance-empty" class="muted hidden">Nobody checked in yet.</p>
+    </section>
+
+    <!-- REVIEW -->
+    <section id="page-review" class="page hidden">
+      <div class="page-head">
+        <h1>Review</h1>
+        <p class="muted">Faces the camera couldn't name, and check-ins a later look disagreed with. Nothing here changes the gallery unless you click.</p>
+        <div class="actions"><button id="review-dismiss-all" class="btn ghost hidden">Dismiss all</button></div>
+      </div>
+      <div id="review-list" class="review-list"></div>
+      <p id="review-empty" class="muted hidden">Nothing to review.</p>
+    </section>
+  </main>
+
+  <!-- Dialog used for duplicates and confirmations -->
+  <dialog id="dialog">
+    <form method="dialog">
+      <p id="dialog-text"></p>
+      <div id="dialog-buttons" class="row end"></div>
+    </form>
+  </dialog>
+
+  <div id="toasts" class="toasts"></div>
+
+  <template id="uploader-template">
+    <div class="drop">
+      <input type="file" accept="image/*,.heic,.heif" hidden>
+      <div class="drop-hint"><b>Drop a photo here</b><br><span class="muted">or click to choose (JPEG, PNG, HEIC)</span></div>
+      <div class="pick hidden">
+        <div class="pick-img"><img alt="Uploaded photo"></div>
+        <p class="pick-note muted"></p>
+        <ul class="warnings"></ul>
+      </div>
+    </div>
+    <div class="enroll-form row hidden">
+      <input type="text" class="name" placeholder="Name" autocomplete="off">
+      <button class="btn primary go">Add</button>
+      <button class="btn ghost reset" type="button">Clear</button>
+    </div>
+    <div class="identify-result hidden"></div>
+  </template>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

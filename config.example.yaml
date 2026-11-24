@@ -1,0 +1,50 @@
+# CrabCam settings. Copy to config.yaml to change anything; config.yaml wins.
+# Every key is optional; missing keys use the defaults in src/crabcam/config.py.
+# Thresholds are tuned on recorded session S1, then frozen. They are not
+# editable from the UI on purpose.
+
+camera:
+  source: "0"          # camera index, or a video file path (or use --source)
+  width: 1920
+  height: 1080
+  fourcc: MJPG         # ask for MJPG: raw 1080p over USB 2.0 manages ~5 fps
+  fps: 30
+  exposure: null       # e.g. -8 on Windows/DirectShow (log2 seconds, ~1/256 s); null = auto
+  gain: null
+  loop_video: true
+
+detector:
+  backend: insightface # insightface (SCRFD-10G + ArcFace R50) or opencv (YuNet + SFace)
+  pack: buffalo_l
+  det_size: 640
+  det_thresh: 0.45
+  roi: null            # doorway crop [x0, y0, x1, y1] as fractions, e.g. [0.25, 0.0, 0.75, 1.0]
+
+tracker:
+  backend: bytetrack   # bytetrack or iou
+  track_lost_s: 1.5
+  reacquire_gap_s: 0.5
+  overlap_iou: 0.05
+
+quality:
+  min_face_px: 36
+  min_sharpness: 30.0
+  max_yaw_deg: 50.0
+  min_det_score: 0.5
+
+decision:
+  # Thresholds are per recognizer: re-tune them (eval_clips.py) after switching backend.
+  # Freeze t_abs a little above the highest visitor score eval_clips.py reports.
+  t_abs: 0.40          # absolute cosine threshold for one vote
+  lead: 0.08           # with 2+ people enrolled, top must beat runner-up by this
+  rule: R2             # R1 single sharp frame | R2 two agreeing votes | R3 pooled vector
+  r1_t_abs: 0.50
+  r1_min_sharpness: 80.0
+  r2_min_gap_s: 0.3
+  r3_min_frames: 3
+  duplicate_threshold: 0.45
+
+server:
+  host: 127.0.0.1      # use 0.0.0.0 to let a phone on the same network upload
+  port: 8000
+  open_browser: true

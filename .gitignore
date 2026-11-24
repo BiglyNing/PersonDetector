@@ -1,0 +1,13 @@
+# Faces, video, the database and model weights never leave this machine.
+data/
+models/
+# (config.yaml is NOT ignored: it holds the thresholds frozen after tuning on S1.)
+
+# Python / tooling
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+build/
+dist/
