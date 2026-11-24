@@ -102,6 +102,10 @@ class LatestFrameGrabber:
         self.measured_fps = 0.0
         self.error: str | None = None
         self.ended = False
+        self.ended_at: float | None = None   # monotonic time a non-looping file ended
+        # Optional hook called with EVERY captured frame, on this thread (the
+        # second-look frame buffer). It must return immediately.
+        self.on_frame = None
 
         if self.is_camera:
             # Kept so the camera can be reopened if it is unplugged and plugged back in.
@@ -181,6 +185,7 @@ class LatestFrameGrabber:
                     time.sleep(0.05)
                     continue
                 if not self.loop:
+                    self.ended_at = time.monotonic()
                     self.ended = True
                     break
                 if index_in_loop < 0:
@@ -204,8 +209,11 @@ class LatestFrameGrabber:
                 delay = file_t0 + media_t - time.monotonic()
                 if delay > 0:
                     time.sleep(delay)
+            frame = Frame(img, ts, index)
             with self._lock:
-                self._frame = Frame(img, ts, index)
+                self._frame = frame
+            if self.on_frame is not None:
+                self.on_frame(frame)
             index += 1
             count += 1
             now = time.monotonic()

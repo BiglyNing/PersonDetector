@@ -10,6 +10,7 @@ dependencies = [
     "onnxruntime>=1.18",
     "fastapi>=0.110",
     "uvicorn>=0.29",
+    "websockets>=12",          # uvicorn needs it to serve the /events WebSocket
     "python-multipart>=0.0.9",
     "pyyaml>=6.0",
     "pillow>=10.0",

@@ -85,11 +85,12 @@ def test_record_session_scripted_and_check_log(synth, data_dir):
     out = subprocess.run(
         [sys.executable, str(script), "--session", str(data_dir), "--people", "A,B",
          "--visitors", "E", "--source", str(synth["clip"]), "--no-window", "--clip", "t",
-         "--keys", "0.5:1 0.5:s 2.0:space 2.8:3 2.8:s 4.3:space"],
+         "--keys", "0.5:1 0.5:s 2.0:space 2.8:3 2.8:s 4.3:space 4.6:2 4.6:r 6.0:space"],
         capture_output=True, text=True, timeout=120)
     assert out.returncode == 0, out.stderr
     passes = read_pass_log(data_dir / "t_passes.csv")
-    assert [(p.who, p.type) for p in passes] == [("A", "standing"), ("E", "visitor")]
+    assert [(p.who, p.type, p.direction) for p in passes] == [
+        ("A", "standing", ""), ("E", "visitor", ""), ("B", "crossing_glance", "right")]
     assert (data_dir / "t.avi").stat().st_size > 0
     # A hand-written log is checked the same way.
     hand = data_dir / "hand.csv"

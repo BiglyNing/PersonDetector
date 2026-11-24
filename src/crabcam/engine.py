@@ -11,6 +11,15 @@ only path to an attendance row is a confirmation here.
 ``Engine.process(frame)`` runs the live path. ``Engine.step(ts, faces, frame_faces)``
 is the same logic with detection already done; the evaluation scripts call it
 with cached detections and embeddings so they replay exactly the live rules.
+
+Night-2 switches used here (all off in ``profile: baseline``):
+  weak_track_dets     detections down to sideways.track_det_thresh reach the TRACKER;
+                      the quality gate (min_det_score) still keeps them from the embedder
+  usable_frame_score  frames ranked by the usable-frame score (quality.py)
+  mirror_live         each live crop embedded together with its mirror image
+  decide_at_end       a track keeps its gated crops; if it ends unconfirmed, the
+                      track_end event carries an EndJob for one final decision
+                      (made off the live thread, see secondlook.py)
 """
 
 from __future__ import annotations
@@ -27,7 +36,7 @@ from .config import Config
 from .decide import (Observation, TrackEvidence, Vote, confirm, display_vote,
                      provisional_person, rematch, vote)
 from .gallery import GalleryStore
-from .models import Detector, Embedder, Face, align_face
+from .models import Detector, Embedder, Face, align_face, embed_with_mirror, live_input_size
 from .quality import Quality, assess
 from .track import iou, make_tracker
 
@@ -62,6 +71,29 @@ class TrackState:
     shown_vote: Vote | None = None
     disputed: bool = False                # a re-check after confirmation disagreed
     last_step: int = 0                    # engine step number when last seen
+    end_candidates: list = field(default_factory=list)  # decide_at_end: gated crops since last reset
+
+
+@dataclass
+class EndCandidate:
+    """One gated frame of a track, kept for the decision at the end of the track."""
+
+    ts: float
+    quality: float
+    sharpness: float
+    crop: np.ndarray | None = None       # aligned 112x112 crop (live); None when replaying a cache
+    emb: np.ndarray | None = None        # embedding if already computed (live embed or cache)
+
+
+@dataclass
+class EndJob:
+    """Everything needed to decide once more, after a track ended unconfirmed (version B)."""
+
+    track_id: int
+    first_ts: float
+    last_ts: float
+    candidates: list[EndCandidate]
+    best_crop: np.ndarray | None = None
 
 
 @dataclass
@@ -97,6 +129,7 @@ class EngineEvent:
     n_embeds: int = 0
     candidate_id: int | None = None  # disputed: who the re-check voted for instead
     embedding: np.ndarray | None = None  # track_end: pooled vector, for Review
+    end_job: EndJob | None = None    # track_end with decide_at_end: the final-decision job
 
 
 @dataclass
@@ -107,6 +140,12 @@ class FrameResult:
     tracks: list[TrackView]
     events: list[EngineEvent]
     timings_ms: dict[str, float] = field(default_factory=dict)
+    # For the rescan's triggers (secondlook.py): every detection this frame (weak ones
+    # included), how many were NOT on a confirmed track, and the confirmed boxes.
+    det_boxes: list[tuple[list[float], float]] = field(default_factory=list)
+    unconfirmed_dets: int = 0
+    confirmed_boxes: list[tuple[list[float], int]] = field(default_factory=list)
+    active_unconfirmed: int = 0       # tracks in view that are not confirmed yet
 
 
 class LiveFrameFaces:
@@ -118,6 +157,8 @@ class LiveFrameFaces:
         self._quality: dict[int, Quality] = {}
         self.embed_ms = 0.0
         self.n_embedded = 0
+        self.usable = cfg.on("usable_frame_score")
+        self.mirror = cfg.on("mirror_live")
 
     def crop(self, i: int) -> np.ndarray:
         if i not in self._crops:
@@ -127,12 +168,18 @@ class LiveFrameFaces:
 
     def quality(self, i: int) -> Quality:
         if i not in self._quality:
-            self._quality[i] = assess(self.faces[i], self.crop(i), self.cfg.quality)
+            self._quality[i] = assess(self.faces[i], self.crop(i), self.cfg.quality,
+                                      usable=self.usable,
+                                      align_err_ref=self.cfg.sideways.align_err_ref)
         return self._quality[i]
 
     def embedding(self, i: int) -> np.ndarray | None:
         t0 = time.perf_counter()
-        emb = self.embedder.embed_aligned(self.crop(i))
+        if self.mirror:
+            # Same as enrollment: average the crop's embedding with its mirror image's.
+            emb = embed_with_mirror(self.embedder, self.crop(i))
+        else:
+            emb = self.embedder.embed_aligned(self.crop(i))
         self.embed_ms += (time.perf_counter() - t0) * 1000
         self.n_embedded += 1
         return emb
@@ -150,25 +197,49 @@ class Engine:
         self._step_no = 0                 # counts processed frames
         self._gallery_version = store.get().version
         self.latest: FrameResult | None = None
+        self.last_det_input: tuple[int, int] | None = None   # (w, h) tensor the detector received
 
     # ------------------------------------------------------------------ live path
 
+    def detect_thresholds(self) -> tuple[float | None, float]:
+        """(threshold to ask the detector for, threshold a face needs to reach the tracker).
+
+        Baseline: both are detector.det_thresh. With weak_track_dets the tracker
+        also gets boxes down to track_det_thresh. With the rescan on, the detector
+        is asked for those weak boxes anyway (they are activity triggers), but only
+        weak_track_dets lets them into tracking.
+        """
+        base = self.cfg.detector.det_thresh
+        weak = self.cfg.sideways.track_det_thresh
+        track = min(base, weak) if self.cfg.on("weak_track_dets") else base
+        ask = min(track, weak) if self.cfg.on("rescan") else track
+        return (None if ask == base else ask), track
+
     def process(self, frame: Frame) -> FrameResult:
         t0 = time.perf_counter()
-        faces = self.detector.detect(frame.image)
+        ask, track_thresh = self.detect_thresholds()
+        size = live_input_size(self.detector, frame.image.shape, self.cfg.on("frame_shaped_input"))
+        all_faces = self.detector.detect(frame.image, input_size=size, det_thresh=ask)
         det_ms = (time.perf_counter() - t0) * 1000
+        faces = [f for f in all_faces if f.score >= track_thresh]
         ff = LiveFrameFaces(frame.image, faces, self.embedder, self.cfg)
-        result = self.step(frame.ts, faces, ff, index=frame.index)
+        result = self.step(frame.ts, faces, ff, index=frame.index, all_faces=all_faces)
         result.timings_ms = {"detect": det_ms, "embed": ff.embed_ms,
                              "embedded": ff.n_embedded,
                              "total": (time.perf_counter() - t0) * 1000}
+        self.last_det_input = getattr(self.detector, "last_input_size", None)
         self.latest = result
         return result
 
+
     # ------------------------------------------------------------- decision step
 
-    def step(self, ts: float, faces: list[Face], frame_faces, index: int = 0) -> FrameResult:
+    def step(self, ts: float, faces: list[Face], frame_faces, index: int = 0,
+             all_faces: list[Face] | None = None) -> FrameResult:
+        """One frame of decisions. ``all_faces`` (optional) also lists detections too weak
+        for tracking; they are only reported for the rescan's triggers."""
         dcfg, tcfg = self.cfg.decision, self.cfg.tracker
+        end_on = self.cfg.on("decide_at_end")
         events: list[EngineEvent] = []
         gallery = self.store.get()
 
@@ -209,11 +280,21 @@ class Engine:
             t.quality = q
             if q.ok and q.score > t.best_crop_quality:
                 t.best_crop, t.best_crop_quality = frame_faces.crop(i), q.score
+            candidate = None
+            if end_on and q.ok and t.status != CONFIRMED:
+                # Keep every gated crop (capped) for the decision at the end of the track.
+                candidate = EndCandidate(ts, q.score, q.sharpness, crop=frame_faces.crop(i))
+                free = getattr(frame_faces, "free_embedding", None)
+                if free is not None:     # replaying a cache: the embedding already exists
+                    candidate.emb = free(i)
+                self._keep_candidate(t, candidate)
             if not self._should_embed(t, q, ts):
                 continue
             emb = frame_faces.embedding(i)
             if emb is None:
                 continue
+            if candidate is not None:
+                candidate.emb = emb
             t.last_embed_ts = ts
             t.n_embeds += 1
             if t.evidence.disagrees(emb):
@@ -245,10 +326,24 @@ class Engine:
                 ev.embedding, _ = t.evidence.pooled_vector()
                 shown = t.shown_vote
                 ev.score = shown.best if shown else None
+                if end_on and t.status in (SCANNING, PROVISIONAL) and t.end_candidates:
+                    ev.end_job = EndJob(t.track_id, t.first_ts, t.last_ts,
+                                        list(t.end_candidates), t.best_crop)
                 events.append(ev)
 
         views = [self._view(self.tracks[tid], gallery) for tid in seen]
         result = FrameResult(ts, index, len(faces), views, events)
+        # Information for the rescan's triggers.
+        on_confirmed = {id(self.tracks[tid].face) for tid in seen
+                        if self.tracks[tid].status == CONFIRMED}
+        every = faces if all_faces is None else all_faces
+        result.det_boxes = [([float(x) for x in f.bbox], float(f.score)) for f in every]
+        # A weak detection that is not one of the tracked faces is never "on a confirmed track".
+        result.unconfirmed_dets = sum(1 for f in every if id(f) not in on_confirmed)
+        result.confirmed_boxes = [([float(x) for x in self.tracks[tid].face.bbox],
+                                   int(self.tracks[tid].person_id))
+                                  for tid in seen if self.tracks[tid].status == CONFIRMED]
+        result.active_unconfirmed = sum(1 for tid in seen if self.tracks[tid].status != CONFIRMED)
         self.latest = result
         return result
 
@@ -268,7 +363,18 @@ class Engine:
             return True
         return q.score > min(o.quality for o in pool)  # re-embed only for a better frame
 
+    def _keep_candidate(self, t: TrackState, c: EndCandidate) -> None:
+        """Keep at most end_crops_kept candidates per track, dropping the least usable."""
+        t.end_candidates.append(c)
+        cap = self.cfg.sideways.end_crops_kept
+        if len(t.end_candidates) > cap:
+            worst = min(range(len(t.end_candidates)), key=lambda k: t.end_candidates[k].quality)
+            t.end_candidates.pop(worst)
+
     def _reset(self, t: TrackState, reason: str) -> None:
+        # Rule 6 covers the end-of-track evidence too: crops from before an overlap or
+        # a re-acquisition may belong to someone else.
+        t.end_candidates = []
         t.evidence.reset(reason)
         t.status = SCANNING
         t.person_id = None

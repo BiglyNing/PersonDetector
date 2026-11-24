@@ -1,172 +1,183 @@
-# Morning report: CrabCam overnight build (Fri 2026-11-20, 02:39-03:45)
+# Morning report: night 2, sideways walk-bys (Tue 2026-11-24, 00:30-04:15)
 
-Written for Alex. Claude Code (Opus 5.5) built this unattended from your prompt
-(docs/PROMPTS.md), the challenge PDF (docs/CHALLENGE.pdf) and docs/DESIGN.md.
-Full story with commands and numbers: docs/DEVLOG.md. Every judgment call:
-docs/DECISIONS.md.
+Written for Alex. Claude Code (Opus 5.5) worked unattended from your prompt (saved verbatim
+in docs/PROMPTS.md). Timestamped story: docs/DEVLOG.md. Every judgment call: docs/DECISIONS.md
+D27-D43. All numbers and per-pass tables: docs/EVAL.md section 4.
 
-**Bottom line:** the judge's workflow works end to end on video, and tests prove
-it: upload a photo while the app runs -> the person in view is confirmed by the
-camera about 1 s later -> exactly one attendance row, surviving leave/return and
-restart. **No webcam was plugged in tonight**, so nothing has been verified with
-a real camera or a real person yet. That is the first thing to do (below).
+**Bottom line.** Everything from Section 11 is built, behind switches, with tests, and
+**`profile: baseline` is still the default** (`load_config().switches()` → all False;
+`tests/test_sideways.py::test_baseline_is_the_default_and_turns_every_switch_off`). On stand-in
+data, `profile: upgraded` (frame-shaped input + background rescan) named **5 more passes over
+five stand-in sets as late check-ins, broke none, named no visitor and no wrong person**. None
+of that is evidence about your teammates in profile in your room: run the two diagnosis
+commands below on real clips before choosing.
 
-## 1. Challenge checklist (from docs/CHALLENGE.pdf)
+## 1. What changed tonight
 
-| Requirement | Status | Evidence |
+| Switch (`sideways:` in config.yaml) | In `upgraded`? | What it does |
 | --- | --- | --- |
-| Recognize a person standing still, facing the camera | **Partly met**: works on video, not yet on a live camera | `tests/test_integration.py`, `test_live.py`; synthetic standing passes 1/1 for every rule |
-| Recognize a person moving, e.g. walking past | **Partly met**: works on synthetic and proxy video; real walk-bys (S1) not recorded | docs/EVAL.md: synthetic sideways 3/4 (R2), 4/4 (R1); ChokePoint walking toward the cameras 16/16 on all 3 cameras (R2), 0 false. No real sideways walk-by has been tested. |
-| Polished and easy to use | **Met, pending a human look** | Browser UI (Live / People / Attendance / Review), drag-drop, toasts, amber->green boxes; headless-Edge screenshots checked |
-| Live demo: upload a clear photo, recognized right then | **Met in tests**, pending a real-person run | `test_upload_while_in_view_gives_exactly_one_row_after_confirmation`, `test_upload_while_running_then_checkin_arrives_on_websocket` (check-in ~1 s after upload) |
-| You decide approach, tools, trade-offs | Met | docs/DECISIONS.md (D1-D26) |
-| A working demo, live or recorded | **Not met yet**: needs you + the webcam | docs/DEMO.md is the runbook and recording checklist |
-| A GitHub repo someone else could run | **Partly met**: README 3-command quick start, uv.lock, models auto-download; not pushed (source control skipped as instructed); not tried on a clean machine | README.md |
-| One-page write-up of what you built and why | **Partly met**: a draft with [placeholders] for S1/S2 numbers | docs/WRITEUP_DRAFT.md: rewrite it in your words |
-| Walkthrough answering questions about your choices | Prep material ready | docs/DESIGN.md, DECISIONS.md, DEVLOG.md, PROMPTS.md, EVAL.md |
-| Interview: your pipeline | Ready | README "How it works", DESIGN.md diagrams, WRITEUP_DRAFT pipeline block |
-| Interview: how you made it, what failed | Ready | docs/DEVLOG.md (failures and fixes, with commands) |
-| Interview: what you set up around the build | Ready | CLAUDE.md, docs/DECISIONS.md, DEVLOG.md, PROMPTS.md, EVAL.md |
-| Interview: model used, prompting strategy | Ready | docs/PROMPTS.md (Opus 5.5, the overnight prompt verbatim, strategy note) |
-| Ground rule: be able to explain everything | **On you**: the code is commented and conventional, but read every module before Monday | Start with `decide.py`, `engine.py`, `enroll.py` |
+| `frame_shaped_input` | **yes** | live detector input 640x384 instead of 640x640: same faces, 39 vs 74 ms |
+| `rescan` | **yes** | background second look at the full-resolution frames of any window where something wasn't recognized; late check-ins |
+| `zoom_crops` | no: too slow on busy traffic | re-detect on full-resolution crops around faces inside the rescan |
+| `usable_frame_score` | no: no effect measured | frame ranking: sharpness x size x sqrt(cos yaw) x landmark fit x confidence |
+| `mirror_live` | no: no effect measured | live embeddings averaged with their mirror image |
+| `weak_track_dets` | no: no effect measured | boxes down to 0.25 confidence extend tracks (never embedded) |
+| `decide_at_end` | no: no effect measured | one more decision from all of a track's crops when it ends unconfirmed |
+| `angled_enrollment` | no: can't be measured without real photos | "Add turned-head photo" per person (refused if it looks more like someone else); rescan walk-by crops in Review |
 
-## 2. Status by milestone
+Also: `scripts/diagnose_passes.py` (versions A/B/C + clearest-crop check), `scripts/eval_switches.py`
+(baseline vs each switch vs all, per-pass differences, the inclusion rule), `scripts/realtime_check.py`
+(real threads, timing), `scripts/chokepoint_far.py`, a synthetic crossing clip
+(`make_synthetic.py --only sideways`), recorder keys for the new pass types
+(`l`/`r` crossing with a glance walking left/right, `j`/`k` crossing in profile), a
+`late_checkin` toast and "(second look)" on the Attendance page, `/api/status` now shows the
+profile, every switch, the detector input size actually used and the second look's queue,
+memory and dropped passes. Late check-ins use the same `UNIQUE(meeting_id, person_id)` upsert
+with `method='second_look'` and `delay_s` (old databases get the column automatically).
 
-| Milestone | Status | Proof |
+## 2. Step 0
+
+SCRFD's ONNX input is `[1, 3, '?', '?']`: symbolic; InsightFace 2.1 sets no `static_input_size`
+for it. Checked on the loaded model by recording the tensor inside `SCRFD.forward`, and in the
+running app (`/api/status` → `detector_input`, asserted by `tests/test_live.py` under both
+profiles). For a 1080p frame: 640x640 74 ms, **640x384 39 ms**, 1280x736 155 ms, **native
+1920x1088 334 ms**. So extra detail comes directly from a larger input: the rescan searches at
+native resolution, only where something moved or the live path saw a face, plus zoom crops
+(optional). Box/landmark mapping from tiles and zoom crops back to the full frame: within 3 px
+(`test_boxes_and_landmarks_from_tiles_and_zoom_crops_map_back`).
+
+## 3. Diagnosis on stand-in data (A live / B decide-at-end / C rescan)
+
+| Stand-in | Enrolled passes | A | B | C | Clearest crop recognizable | ...but the quality gate rejects it | Visitors named |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| synthetic crossings (12 crossing + 2 other) | 14 | 5 | 5 | 6 | 12 | 8 | 0 of 3 |
+| ChokePoint C2 / C3 | 16 each | 16 / 16 | 16 / 16 | 16 / 16 | 16 / 16 | 0 / 0 | 0 of 9 each |
+| distant ChokePoint C2 | 16 | 11 | 11 | 13 | 16 | 0 | 0 of 9 |
+| distant ChokePoint C3 | 16 | 3 | 4 | 7 | 15 | 7 | 0 of 9 |
+
+What it suggests: **detail (C) helps where faces are small; waiting for evidence (B) barely
+does** (one pass on one set). **The quality gate is the largest remaining blocker** on these
+clips: many misses had a recognizable clearest crop that the gate rejected as `small` or
+`blurry`. I did not loosen the gate (D36): the prompt keeps it strict, and synthetic faces are
+pasted photos. Real footage must show whether `quality.min_face_px` 36 / `min_sharpness` 30 cost
+real walk-bys. Frame choice: five frames spread in time beat the single best frame on the
+synthetic and distant sets; the five most usable frames won on plain ChokePoint: not settled.
+
+**What stand-in data cannot tell us:** how ArcFace scores your teammates in a real sustained
+profile (the synthetic "profile" is a perspective warp of a frontal photo; ChokePoint has no
+sideways pass at all); the C200's blur and noise at your doorway; how often real motion opens
+rescan windows with nobody there. Every number here is from sample photos or from cooperative
+people walking towards ChokePoint's cameras, enrolled from the same session.
+
+## 4. Per-pass differences, `upgraded` vs baseline (stand-in)
+
+- **Recovered (all late, by the rescan, except one live):** synthetic A crossing right 30.5 s
+  (44-px walker the live detector never saw); distant C2 person 0004 and 0012; distant C3
+  person 0005 (live, thanks to more frames per second) and 0015.
+- **Broken:** none, on any set.
+- **Visitors named:** none (0 of 30 visitor passes across the five sets).
+- Switch by switch: docs/EVAL.md 4.3. `rescan+zoom_crops` recovered 4 on distant C3 (more than
+  anything) but kept the worker busy 51-63 s at a stretch on ChokePoint C2 and its late names
+  took a median 10.1-12.6 s on the distant sets, so it fails the rule.
+
+## 5. Measured on this machine (real threads, synthetic clip at 30 fps; docs/EVAL.md 4.5)
+
+| | baseline | upgraded |
 | --- | --- | --- |
-| M0 layout and notes | Done | `CLAUDE.md`, `docs/*.md`, `docs/CHALLENGE.pdf`, `pyproject.toml`, `uv.lock` |
-| M1 models | Done | `uv run python scripts/check_models.py` -> PASS (6 faces in t1, unit norms, mirror 0.93-0.97 vs other <= 0.21). YuNet+SFace fallback also verified. |
-| M2 camera smoke test | **Blocked**: no camera attached | `uv run python scripts/camera_smoke.py` -> "could not open camera"; Windows lists "Anker PowerConf C200, status Unknown" (unplugged). App runs from `--source <video>`. |
-| M3 core engine | Done | `uv run pytest tests/test_decide.py tests/test_engine.py`; `uv run crabcam run --source data/synthetic/standard.mp4 --headless` prints JSON check-ins |
-| M4 storage | Done | `tests/test_units.py::test_attendance_unique_constraint_and_meeting_per_date`; crops stored per template |
-| M5 enrollment | Done | `tests/test_integration.py` (EXIF, HEIC, shrink), `tests/test_api.py` (no face, several faces, duplicates) |
-| M6 server and UI | Done | `uv run crabcam --source data/synthetic/standard.mp4`; `tests/test_live.py` |
-| M7 tests | Done | `uv run pytest` -> see §4 |
-| M8 evaluation tooling | Done on synthetic and ChokePoint; real sessions pending | `uv run python scripts/eval_clips.py --tune data/chokepoint/P1E_S1 --only _C2. --no-tune`; `compare_models.py`, `bench.py`, `record_session.py` (scripted run in `tests/test_eval.py`), `chokepoint_prep.py`; docs/EVAL.md |
-| M9 README and report | Done | README.md, this file |
+| capture fps; frames reaching the second-look buffer | 30 | 30; 2493 of 2493, 0 encoder drops |
+| live (processed) fps | 14.0 | 19.4 |
+| detector / recognizer ms (median) | 68.7 / 31.0 | 47.5 / 32.0 |
+| preview fps | 14 | 20 |
+| photo analysis while running | 94-111 ms | 58-242 ms |
+| standing check-in | 0.40 s | 0.40 s |
+| enrolled passes named / wrong / visitors named | 4 of 14 / 0 / 0 of 3 | 6 of 14 / 0 / 0 of 3 |
+| late names: delay after leaving | - | 4.9 s (1 late name) |
+| worker busy at a stretch / queue peak / dropped passes | - | 9.6 s / 1 / 0 |
+| peak buffer memory | - | 20 MB of the 400 MB limit |
 
-## 3. How to run it now
+Stand-in simulations over all five sets: late names 3.7-14.6 s after the person left (per-set
+median <= 9.4 s, worst 14.6 s); worker idle again within <= 10.2 s; no dropped pass.
 
-```powershell
-$env:Path = "$env:USERPROFILE\.local\bin;$env:Path"   # uv was installed here; new terminals get it automatically
-cd C:\Users\Alex\PersonDetector
-uv run crabcam                                         # camera 0 + UI at http://localhost:8000
-uv run crabcam --source data/synthetic/standard.mp4    # no camera: replay the synthetic clip
-uv run pytest                                          # ~3 min, uses the real models
-```
+## 6. Tests
 
-Try the judge's flow without a camera: run the second command, open the page,
-drag `data/synthetic/enroll/A.jpg` onto **Add a person**, name it, and watch the
-face turn green the next time A appears in the clip (it loops every 21 s).
+`uv run pytest` at 04:03 and again at 04:11 after the last code change: **102 passed, 0 failed,
+0 skipped** (Nov 20: 76). Per file: test_api 13,
+test_decide 22, test_engine 11, test_eval 7, test_integration 14 (judge workflow x 2 profiles),
+test_live 3, test_sideways 21 (new), test_units 11. Only warnings: the known Starlette/httpx
+and supervision deprecation notices.
 
-## 4. Test results
+New: tests/test_sideways.py (profiles; Step 0 input size and mapping; usable-frame score;
+mirror unit length; decide-at-end one row; recognized neighbour still rescanned; late job
+keeps its frames; forced drop recorded; memory limit; nothing written to disk; late check-in
+one row incl. restart; old database migration; angled enrollment frontal-only unchanged;
+angled photo of someone else refused; thread-limited model copy). The judge workflow tests
+(`test_integration.py`, `test_live.py`) now run under both profiles.
 
-`uv run pytest` at 03:36: **76 passed, 0 failed, 0 skipped** (about 3 minutes; the
-first run also downloads the models). Only warning: Starlette's deprecation notice
-about `httpx` in its TestClient, harmless.
+## 7. Blocked / worked around, and decisions made for you
 
-| File | Tests | What it covers |
-| --- | --- | --- |
-| test_decide.py | 22 | Every voting/confirmation rule: empty and one-person rosters, near-tie, two photos of one person, threshold and lead edges, R1/R2/R3, resets, rematch |
-| test_engine.py | 11 | Overlap / re-acquisition / embedding-jump resets, one track per person, provisional then confirmed, rematch after upload, slow-laptop case |
-| test_integration.py | 10 | Upload writes nothing; upload while in view -> exactly one row; leave/return/restart -> one row; "Who is this?" writes nothing; EXIF, HEIC, huge photos; re-embedding stored crops |
-| test_api.py | 13 | Manual mark/remove/reassign, CSV, duplicates, several faces, no face, delete, Review actions, camera snapshot, path safety |
-| test_live.py | 2 | Real capture + vision threads + WebSocket: upload while running -> check-in message ~1 s later; app starts without a camera |
-| test_eval.py | 7 | Pass scoring, miss attribution, R1/R2/R3 replay on synthetic video, recorder in scripted mode |
-| test_units.py | 11 | Config, copy-on-write gallery, yaw, sharpness, trackers, UNIQUE constraint, doorway ROI, pass-log reader |
+Nothing was blocked: every Section 11 item runs. Worked around or decided (details in DECISIONS):
 
-## 5. Blocked / worked around
+- `config.yaml` and `~/.insightface/...` don't exist: worked from `config.example.yaml` and `models/buffalo_l/` (D27). The challenge's due date (11/23) is past; followed tonight's schedule (D28).
+- Quality gate kept strict despite the diagnosis (D36). Profile membership (D41). Worker threads 2 -> 4 (D42).
+- Bugs found and fixed tonight (DEVLOG has each): frame-shaped input decided at model load; trigger logic fooled by a reused track id (segments now); rescan tracker splitting fast small faces; history trimming could silently lose the open window's newest frames; full-frame searches of empty padding frames; zooming faces already recognized; capture starting before the model copy loaded; a median bug in my own report; and one wrong early conclusion from a timing-contaminated run (DEVLOG 01:34-01:51).
+- The UI was checked in headless Edge against the running app: two more bugs fixed (switch-dependent buttons rendered before the status loaded; a browser kept a cached old `app.js`, now `Cache-Control: no-cache`, D43).
+- Killing leftover processes by name was denied by the permission system once; none were left running.
 
-| Issue | What I tried | Fallback | What you should check |
-| --- | --- | --- | --- |
-| No Python / uv / git on the machine | - | Installed uv 0.13.9 to `~\.local\bin` (official installer; it added that folder to your user PATH) and CPython 3.11 via `uv python install` | Open a new terminal: `uv --version` |
-| No webcam (M2) | camera 0 and 1 via DirectShow and the default backend, with a 40 s watchdog | Everything verified on video files (`--source`) | Plug in the C200, run `uv run python scripts/camera_smoke.py`, record fps / MJPG / exposure results in DEVLOG |
-| Manual exposure untested | Code sets `CAP_PROP_AUTO_EXPOSURE 0.25` + `CAP_PROP_EXPOSURE` (DirectShow, log2 seconds) | `camera.exposure` in config.yaml, default auto | Whether the C200 honours it on Windows (`camera_smoke.py` prints what stuck) |
-| Real accuracy unknown | Synthetic clip (same-source faces, optimistic) and ChokePoint (a different room and camera) | Proxy numbers clearly labelled in docs/EVAL.md | Record S1/S2 |
-| git not installed | Skipped, as instructed | - | Install git, `git init`, check `.gitignore` covers `data/` and `models/` before the first commit |
+## 8. Tomorrow's real-footage test
 
-Nothing was stubbed: every milestone's main path runs.
+1. Record (one phone photo per enrolled person in `data/sessions/S1/enroll/<Name>.jpg`; extra
+   turned-head photos as `<Name>__2.jpg` if you want to try angled enrollment):
 
-## 6. Decisions I made for you (details in docs/DECISIONS.md)
+   ```powershell
+   uv run python scripts/record_session.py --session data/sessions/S1 --people "Alex,Ben,Cara,Dee" --visitors "Visitor 1,Visitor 2"
+   ```
+   Keys: `1-9` pick the person, `s` standing, `a` approaching, `l` / `r` crossing with a glance
+   walking left / right, `j` / `k` crossing in sustained profile walking left / right, space ends
+   the pass, `q` quits. Do every enrolled person: standing, approaching, `l`, `r`, `j`, `k`; then
+   each visitor crossing and standing. Leave 3+ s between passes (one person at a time).
+2. Diagnose, then compare profiles on the same frames:
 
-- D6 this folder is the `crabcam/` root; D7 insightface 2.1 (pure-Python wheel); D8 own alignment shared by both model backends; D9 weights in `models/`.
-- D10 default rule R2 kept (synthetic data is no reason to switch); D11 one-person roster needs a second agreeing frame under every rule.
-- D12 starting thresholds (T_ABS 0.40, LEAD 0.08, R1 0.50; quality gate guesses), all to tune on S1.
-- D13 an evidence reset turns a green box back to scanning but keeps the row; D14 a second box matching an already-held person turns amber ("conflict") and goes to Review.
-- D16 embedding budget: a small, logged deviation from "at most about five frames per track".
-- D17 enrollment = analyze -> pick face -> enroll; duplicates over 0.45 ask first.
-- D18 Review never pre-selects a person; dismissing deletes the crop.
-- D19 eval tuning picks the lowest zero-false-check-in threshold (as the design says) **with no automatic margin**. On ChokePoint that landed *below* the best visitor score, so the eval now prints the highest visitor score and warns. Freeze T_ABS at about visitor max + 0.05.
-- D22 not built: `calibrate.py` (covered by `eval_clips.py --tune`), multi-frame head-turn camera enrollment (a single camera snapshot is built, D26).
-- D25 "re-acquired" needs 2+ missed frames as well as 0.5 s, so a slow laptop doesn't reset every track every frame.
-- `.gitignore` keeps `data/` and `models/` out of git but **not** `config.yaml` (frozen thresholds belong in the repo).
+   ```powershell
+   uv run python scripts/diagnose_passes.py --session data/sessions/S1
+   uv run python scripts/eval_switches.py --session data/sessions/S1 --configs baseline,upgraded,rescan+zoom_crops,decide_at_end,usable_frame_score --name S1
+   uv run python scripts/realtime_check.py --clip data/sessions/S1/<clip>.avi --enroll data/sessions/S1/enroll --profile upgraded
+   ```
+3. **Rule for choosing:** set `profile: upgraded` in `config.yaml` only if, on S1, it recovers
+   misses, breaks no correct pass, and names no visitor (`eval_switches.py` prints exactly that
+   per configuration). Otherwise stay on baseline. If the diagnosis says "quality gate blocks a
+   recognizable face" a lot, that's a threshold question for S1 tuning, not a switch.
 
-## 6b. Other docs written for you
+## 9. Demo video: recording script (either profile)
 
-- docs/DEMO.md: preflight checklist and the 3-minute demo script, with a troubleshooting table.
-- docs/CODE_TOUR.md: reading order through the code, following one face from camera to row.
-- docs/WRITEUP_DRAFT.md: the one-page write-up, drafted; bracketed placeholders for S1/S2.
+Full table in docs/DEMO.md, "Recording the demo video". Takes: (1) standing check-in; (2)
+approaching walk; (3) sideways walk: with `upgraded`, keep recording after they leave until
+the "checked in (late)" toast arrives (about 5-10 s on stand-in data), then show the row marked
+"(second look)"; (4) judge-style upload of someone standing there, then recognition; (5) leave
+and return, still one row; (6) a stranger staying Unknown; (7) the Attendance page.
 
-Data on disk (all git-ignored): `data/chokepoint/` (~970 MB: one ChokePoint sequence,
-CC BY-NC 4.0, delete whenever you like; `chokepoint_prep.py` rebuilds it from
-`download/`), `data/synthetic/` (test clip + enrollment photos from InsightFace's sample
-image), `data/eval_cache/`, `data/eval_results/` (JSON), `models/` (~360 MB weights).
-Your real `data/crabcam.db` has not been created yet; the first `uv run crabcam` makes it.
+## 10. Paragraph for the write-up / interview (adapt it)
 
-## 7. Measured numbers
+> Walk-bys were the weak spot, so before changing anything I built a replay tool that runs
+> every recorded pass three ways: the live pipeline as it runs (dropping frames it can't keep
+> up with), a version that decides only when the track ends using every crop, and a background
+> rescan of the full-resolution frames. It also scores the single clearest aligned face of each
+> pass, which separates "the detector never found them" from "the face was found but the
+> quality gate rejected it" from "the face itself isn't recognizable". On stand-in data
+> (synthetic clips and the public ChokePoint dataset; no real side views) more detail helped
+> and waiting for more evidence barely did, so I built a background second look: recent frames
+> are kept in memory as JPEGs, any stretch of activity where someone wasn't recognized is
+> rescanned at full resolution off the live path, and a late check-in goes through exactly the
+> same voting and confirmation rules and the same one-row-per-person record. On the stand-in
+> sets it recovered 5 passes as late check-ins 4-15 s after the person left, with no wrong
+> names and no visitor named; it stays switched off until the same tools say so on our own footage.
 
-| What | Number | What it is |
-| --- | --- | --- |
-| Camera fps | **not measured**: no camera attached | Run `scripts/camera_smoke.py` |
-| Detector latency | SCRFD-10G 57 ms per 1080p frame at 640 px input, 17 ms at 320 px; YuNet 28 ms full 1080p, 3.4 ms at 640 px | `scripts/bench.py`, this laptop's CPU |
-| Recognizer latency | ArcFace R50 23 ms per face; SFace 3.5 ms per face | same |
-| App throughput | ~13 fps processed on a 1280x720 clip (30 fps in) | `/api/status` while running |
-| Upload -> check-in | about 1 s wall-clock (live threaded test); within 0.6 s of video time (deterministic test) | person already in view when the photo is uploaded |
-| Synthetic clip, R2 | 5/6 enrolled passes, 0 wrong names, 0/2 visitors; the miss is the 9 px-blur walk-by ("decision") | Plumbing check only: enrollment and video come from the same image |
-| ChokePoint P1E_S1, R2, frozen config | 16/16 on each of C1, C2, C3; 0 wrong names; 0/9 visitors; median check-in 0.38-0.44 s | **Proxy**: a public dataset, cooperative frontal walks, enrollment from the same session (C1 optimistic) |
-| ChokePoint score margins | genuine min 0.61-0.92 per camera; visitor max 0.36 | T_ABS 0.40 sits in the gap |
-| Model pairs on ChokePoint (tune C2, test C3) | both 16/16, 0 false; YuNet+SFace ~10x faster | Proxy |
+## 11. Risks for the recording, most serious first
 
-Details and tables: docs/EVAL.md.
+1. **Real profiles may not be recognizable at all.** Stand-in data can't say. Mitigation: record S1 first; an angled photo per person (`angled_enrollment: true`) is the next lever.
+2. **Late check-ins on camera take seconds.** Up to ~15 s on stand-in data; a busy doorway (someone every few seconds) makes it slower. Keep recording after a walk-by, or cut to Attendance.
+3. **Sensor noise may open rescan windows constantly** (`motion_min_frac` 0.0015 was set on noiseless synthetic video). Check `/api/status` → `second_look.jobs_done` with an empty doorway; raise `rescan.motion_min_frac` if it climbs.
+4. **CPU on a different laptop.** Measured on this 12-thread laptop; on a slower one run `scripts/realtime_check.py` first (watch "worker busy at a stretch" and photo-analysis time).
+5. **Browser tab from before tonight:** fixed by `no-cache`, but if the late-check-in toast or the new buttons don't appear, press Ctrl+F5 once.
+6. **The usual ones from Nov 20 still apply:** thresholds untuned on real faces, no liveness, model licence (non-commercial).
 
-## 8. What needs a human next, in order
-
-1. **Judge-workflow test with a real person** (docs/DEMO.md "The script"): plug in the
-   camera, `uv run crabcam`, upload a phone photo of someone standing there, confirm one
-   green check-in, walk out and back, restart, still one row. Try a HEIC from an iPhone
-   and a photo with several faces.
-2. **Camera numbers:** `uv run python scripts/camera_smoke.py`: real fps with MJPG, and
-   which exposure controls the C200 accepts. Paste the JSON into DEVLOG.
-3. **Recording sessions S1 and S2:** put one phone photo per person in
-   `data/sessions/S1/enroll/<Name>.jpg`, then
-   `uv run python scripts/record_session.py --session data/sessions/S1 --people "..." --visitors "..."`
-   (keys: 1-9 pick, s/w/a start a standing/sideways/approaching pass, space ends, q quits).
-   Then `uv run python scripts/eval_clips.py --tune data/sessions/S1` and, later, `--test data/sessions/S2` once.
-4. **Exposure A/B in the real room:** record the same walk-bys with `--exposure` unset and
-   with e.g. `--exposure -8` (two clip names), and compare sideways check-ins and the
-   "crop" miss count from `eval_clips.py`.
-5. **README test on a teammate's machine:** the three commands from a clean clone.
-   Watch the first-run model download (~280 MB) and the browser opening.
-6. Read the code (especially `decide.py`, `engine.py`, `enroll.py`, `runtime.py`) so you
-   can explain every line; rewrite docs/WRITEUP_DRAFT.md in your own words.
-7. Push to GitHub after `git init` (check that `git status` shows no `data/` or `models/`).
-
-## 9. Risks for Monday, most serious first
-
-1. **Never run with a real camera.** Driver quirks (MJPG not honoured, ~5 fps, exposure
-   ignored) would show up only on the day. Mitigation: step 2 above, today.
-2. **Real accuracy unknown.** Thresholds are starting guesses; real faces, lighting and
-   phone-photo vs webcam differences could leave people amber or, worse, named wrong.
-   Mitigation: S1 tuning; the debug overlay shows exactly why a box isn't green.
-3. **Laptop speed.** About 13 fps processed on this laptop at 720p (SCRFD-10G 57 ms per
-   1080p frame). A slower demo laptop could drop walk-by frames. Mitigation:
-   `detector.det_size: 320` (17 ms) or the doorway ROI; `scripts/bench.py` on the demo laptop.
-4. **Model license.** buffalo_l weights are non-commercial research only; fine for the
-   challenge, but say so if asked (YuNet + SFace are the MIT/Apache fallback, already wired).
-5. **Spoofing.** A held-up photo will check someone in (no liveness). Say so plainly if asked.
-6. **Explaining the code.** About 5,300 lines were written overnight (app package 2,960
-   lines of Python, plus 740 of HTML/CSS/JS, tests and scripts); the interview is about
-   your decisions. Budget real time to read it; docs/CODE_TOUR.md gives the order.
-7. **The proxy numbers look better than reality will.** ChokePoint P1E_S1 is cooperative
-   people walking straight at the cameras, enrolled from the same session. Don't quote
-   16/16 as CrabCam's accuracy; quote S2.
+**One-line revert:** `profile: baseline` (already the default) and delete any `sideways:` overrides from `config.yaml`.

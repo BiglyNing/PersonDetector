@@ -78,7 +78,8 @@ function renderStatus(s) {
   $("#status").replaceChildren(
     el("span", { class: `dot ${bad ? "bad" : ""}` }),
     `${src} · ${s.capture_fps} fps in / ${s.processed_fps} processed · `,
-    `${s.roster_size} enrolled · ${s.present} present · rule ${s.rule}`);
+    `${s.roster_size} enrolled · ${s.present} present · rule ${s.rule}`,
+    s.profile && s.profile !== "baseline" ? ` · profile ${s.profile}` : "");
   const msg = $("#camera-msg");
   msg.classList.toggle("hidden", !bad);
   msg.textContent = bad ? `No video: ${s.camera_error}. Enrollment still works.` : "";
@@ -105,6 +106,14 @@ function onEvent(e) {
     case "checkin":
       if (e.new_row) toast(`✓ ${e.name} checked in`, "checkin", `score ${fmt(e.score)}`);
       else toast(`${e.name} is already checked in`, "info", "", 2500);
+      refreshPresent();
+      refreshStatus();
+      break;
+    case "late_checkin":
+      // A second look (decide-at-end or background rescan) named someone after they left.
+      if (e.new_row) toast(`✓ ${e.name} checked in (late)`, "checkin",
+                           `second look, ${fmt(e.delay_s, 1)} s after they passed`);
+      else toast(`${e.name} seen again (second look)`, "info", "", 2500);
       refreshPresent();
       refreshStatus();
       break;
@@ -299,7 +308,7 @@ async function refreshPresent() {
   $("#present-list").replaceChildren(...(rows.length ? rows.map((row) => el("li", {},
     el("img", { src: row.thumbnail_url || "", alt: "" }),
     el("span", {}, row.name, row.flagged ? el("span", { class: "flag" }, " ⚑") : null),
-    el("span", { class: "time" }, `${timeOf(row.first_seen)}${row.method === "manual" ? " (manual)" : ""}`)))
+    el("span", { class: "time" }, `${timeOf(row.first_seen)}${row.method === "manual" ? " (manual)" : row.method === "second_look" ? " (second look)" : ""}`)))
     : [el("li", { class: "muted" }, "Nobody yet.")]));
 }
 
@@ -314,6 +323,7 @@ async function fetchPeople() {
 }
 
 async function loadPeople() {
+  if (!state.status) await refreshStatus();   // the switches decide which buttons show
   const people = await fetchPeople();
   $("#people-count").textContent = people.length;
   const grid = $("#people-grid");
@@ -330,6 +340,17 @@ async function loadPeople() {
         if (r.ok) { toast(`Added a photo to ${p.name}`); loadPeople(); }
         else toast(r.body?.message || "Couldn't add the photo", "error");
       } });
+    // Switch angled_enrollment: an extra photo with the head turned (~45 degrees) helps walk-bys.
+    const angledOn = !!state.status?.switches?.angled_enrollment;
+    const angledInput = el("input", { type: "file", accept: "image/*,.heic,.heif", hidden: true,
+      onchange: async () => {
+        const fd = new FormData();
+        fd.append("file", angledInput.files[0]);
+        fd.append("angled", "true");
+        const r = await api(`/api/people/${p.id}/photos`, { method: "POST", body: fd });
+        if (r.ok) { toast(`Added a turned-head photo to ${p.name}`); loadPeople(); }
+        else toast(r.body?.message || "Couldn't add the photo", "error");
+      } });
     return el("div", { class: "person" },
       el("img", { src: p.photo_url || "", alt: p.name }),
       el("div", { class: "name" }, p.name),
@@ -340,6 +361,8 @@ async function loadPeople() {
           await api(`/api/attendance/${p.id}`, { method: "POST" }); toast(`${p.name} marked present`); loadPeople();
         } }, "Mark present"),
         el("button", { class: "btn small", onclick: () => photoInput.click() }, "Add photo"),
+        angledOn ? el("button", { class: "btn small", title: "A photo with the head turned about 45 degrees",
+          onclick: () => angledInput.click() }, "Add turned-head photo") : null,
         el("button", { class: "btn small", onclick: async () => {
           const name = prompt("New name", p.name);
           if (!name) return;
@@ -354,7 +377,7 @@ async function loadPeople() {
           await api(`/api/people/${p.id}`, { method: "DELETE" });
           toast(`${p.name} deleted`); loadPeople(); refreshStatus();
         } }, "Delete")),
-      photoInput);
+      photoInput, angledInput);
   }));
 }
 
@@ -446,6 +469,7 @@ async function refreshReviewCount() {
 }
 
 async function loadReview() {
+  if (!state.status) await refreshStatus();
   const [todo, people] = await Promise.all([refreshReviewCount(), fetchPeople()]);
   $("#review-empty").classList.toggle("hidden", todo.length > 0);
   $("#review-dismiss-all").classList.toggle("hidden", todo.length === 0);
@@ -459,7 +483,9 @@ async function loadReview() {
   $("#review-list").replaceChildren(...todo.map((s) => {
     // No person is pre-selected: adding a crop to the wrong person would
     // attach a stranger's face to their name for every future meeting.
-    const addBtn = el("button", { class: "btn small", disabled: true }, "Add this crop to them");
+    const walkBy = !!state.status?.switches?.angled_enrollment;
+    const addBtn = el("button", { class: "btn small", disabled: true },
+      walkBy ? "Add this walk-by crop to them" : "Add this crop to them");
     const who = el("select", { onchange: () => { addBtn.disabled = !who.value; } },
       el("option", { value: "" }, "Choose person…"),
       ...people.map((p) => el("option", { value: p.id }, p.name)));

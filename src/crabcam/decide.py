@@ -191,6 +191,38 @@ def provisional_person(ev: TrackEvidence) -> int | None:
     return None
 
 
+def decide_from_observations(observations: list[Observation], gallery: Gallery,
+                             cfg: DecisionConfig, rule: str, t_abs: float | None = None,
+                             lead: float | None = None) -> tuple[int | None, TrackEvidence]:
+    """One decision from a finished track's observations (decide-at-end and the rescan).
+
+    The observations are replayed in time order through exactly the live
+    machinery: each gets a fresh vote (rule 3), a sharp disagreement with the
+    running mean resets the evidence (rule 6), and after each one the
+    confirmation rule (rule 4, plus the one-person-roster safeguard) is asked.
+    The first confirmation wins. ``t_abs`` / ``lead`` default to the live
+    values; the rescan may set its own in config.
+    """
+    t_abs = cfg.t_abs if t_abs is None else t_abs
+    lead = cfg.lead if lead is None else lead
+    # A copy of the config with the (possibly rescan-specific) thresholds, so
+    # R3's pooled vote and R1's checks read the same numbers.
+    from dataclasses import replace
+
+    run_cfg = replace(cfg, t_abs=t_abs, lead=lead)
+    ev = TrackEvidence(run_cfg)
+    ev.MAX_OBSERVATIONS = max(TrackEvidence.MAX_OBSERVATIONS, len(observations))
+    for o in sorted(observations, key=lambda o: o.ts):
+        if ev.disagrees(o.emb):
+            ev.reset("embedding_jump")
+        o.vote = vote(o.emb, gallery, t_abs, lead)
+        ev.add(o)
+        pid = confirm(ev, gallery, rule)
+        if pid is not None:
+            return pid, ev
+    return None, ev
+
+
 def rematch(ev: TrackEvidence, gallery: Gallery, rule: str) -> int | None:
     """Re-score a track's recent embeddings against a new gallery (after an upload).
 

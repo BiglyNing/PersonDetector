@@ -53,3 +53,27 @@ script for that moment.
 | "This looks like X" on upload | Duplicate check (score >= 0.45) | If it really is a new person, choose "New person anyway" |
 | Video is choppy, ~5 fps | Webcam fell back to raw YUY2 | Replug directly into the laptop; check `camera_smoke.py` reports MJPG |
 | No video at all | Wrong camera index | `uv run crabcam --source 1` |
+
+## Recording the demo video (Nov 24 additions)
+
+Works with either profile. Decide the profile first (MORNING_REPORT.md, "Tomorrow's
+real-footage test"); `/api/status` and the status bar show it ("profile upgraded" appears
+in the status bar when it is not baseline). Start from a clean day: stop the app, rename
+`data/crabcam.db` (or the whole `data/` folder), then `uv run crabcam`. Enroll the team
+members who appear (People page) **before** recording, except the person used for the
+judge-style upload.
+
+| Take | What to do | What the viewer should see |
+| --- | --- | --- |
+| 1. Standing check-in | Enrolled teammate steps in, faces the camera, 2 s | white box -> amber name -> green, toast "✓ name checked in" (well under a second) |
+| 2. Approaching walk | Another enrolled teammate walks straight at the camera from 4-5 m | green before they reach the camera |
+| 3. Sideways walk | Enrolled teammate walks across the view, 2-3 m away, not stopping | baseline: green if a frame was good enough, else no name. **upgraded**: if the live path misses, a "✓ name checked in (late)" toast arrives a few seconds after they leave; keep recording until it does (worst case on stand-in data is in MORNING_REPORT.md), then show the Attendance row marked "(second look)" |
+| 4. Judge-style upload | A person not yet enrolled stands in view (white box, "Scanning"); drag their phone photo onto **Add a person**, type the name, **Add** | within about a second: amber then green, one toast; the upload itself wrote nothing (say so) |
+| 5. Leave and return | The same person walks out and back in | "already checked in" toast; Attendance still one row |
+| 6. Stranger | Someone never enrolled walks past and stands in view | stays white / "Scanning", never named; optional: press D to show their best score below T_ABS |
+| 7. Attendance page | Open Attendance | one row per person, times, "(second look)" on late rows; export CSV |
+
+Tips: press **D** before take 1 if you want the debug overlay in the video. For take 3
+with `upgraded`, don't cut the recording when the person leaves the frame: the point is
+the late check-in arriving. If a late check-in takes longer than you want on camera,
+cut to the Attendance page after it arrives and say how long it took.

@@ -107,7 +107,7 @@ def test_doorway_roi_crops_before_detection_and_maps_back_to_full_frame():
         def __init__(self):
             self.seen_shape = None
 
-        def detect(self, img):
+        def detect(self, img, input_size=None, det_thresh=None):
             self.seen_shape = img.shape
             kps = np.array([[30, 40], [70, 40], [50, 60], [35, 80], [65, 80]], np.float32)
             return [Face(np.array([20, 30, 80, 100], np.float32), kps, 0.9)]

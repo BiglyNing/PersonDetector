@@ -6,14 +6,17 @@
 Keys in the preview window:
     1-9      select a person (the list is shown on screen; visitors come after the roster)
     s        start a STANDING pass for the selected person
-    w        start a SIDEWAYS walk-by pass
     a        start an APPROACHING pass
+    l / r    start a CROSSING pass, glancing at the camera, walking LEFT / RIGHT
+    j / k    start a CROSSING pass in SUSTAINED PROFILE, walking LEFT / RIGHT
+    w        start a SIDEWAYS walk-by pass (older type, no direction)
     space    end the current pass
+Left / right are as seen in the camera image (left = towards the image's left edge).
     q / Esc  stop recording
 A visitor's pass is always logged with type "visitor".
 
 Writes <session>/<clip>.avi (raw frames, MJPG, nothing drawn on them) and
-<session>/<clip>_passes.csv with columns who,type,start,end. Times are seconds
+<session>/<clip>_passes.csv with columns who,type,start,end,direction. Times are seconds
 on the video's own timeline (frame number / fps), which is what eval_clips.py replays.
 
 Put each enrolled person's phone photo in <session>/enroll/<Name>.jpg.
@@ -41,7 +44,10 @@ import cv2
 from crabcam.capture import open_camera
 from crabcam.evaluation import read_pass_log
 
-PASS_KEYS = {"s": "standing", "w": "sideways", "a": "approaching"}
+# key -> (pass type, direction)
+PASS_KEYS = {"s": ("standing", ""), "a": ("approaching", ""), "w": ("sideways", ""),
+             "l": ("crossing_glance", "left"), "r": ("crossing_glance", "right"),
+             "j": ("crossing_profile", "left"), "k": ("crossing_profile", "right")}
 
 
 def check_log(log: Path, video: Path | None) -> int:
@@ -161,7 +167,7 @@ def main() -> int:
             status = f"REC {t:6.1f}s  " + (f"PASS: {current[0]} {current[1]}" if current else "no pass")
             cv2.putText(preview, status, (10, preview.shape[0] - 15), cv2.FONT_HERSHEY_SIMPLEX, 0.7,
                         (0, 0, 255) if current else (200, 200, 200), 2)
-            cv2.imshow("CrabCam recorder (s/w/a start, space end, q quit)", preview)
+            cv2.imshow("CrabCam recorder (s/a/l/r/j/k start, space end, q quit)", preview)
             k = cv2.waitKey(1) & 0xFF
             if k != 255:
                 keys.append(chr(k) if k != 27 else "q")
@@ -172,12 +178,13 @@ def main() -> int:
                 selected = int(k) - 1
             elif k in PASS_KEYS:
                 if current:                      # a new pass ends the open one
-                    rows.append((*current, t))
+                    rows.append((*current[:3], t, current[3]))
                 who = names[selected]
-                current = (who, "visitor" if who in visitors else PASS_KEYS[k], t)
-                print(f"  {t:7.2f}s start {current[1]} pass: {who}")
+                kind, direction = PASS_KEYS[k]
+                current = (who, "visitor" if who in visitors else kind, t, direction)
+                print(f"  {t:7.2f}s start {current[1]} {direction} pass: {who}")
             elif k == " " and current:
-                rows.append((*current, t))
+                rows.append((*current[:3], t, current[3]))
                 print(f"  {t:7.2f}s end")
                 current = None
             elif k == "q":
@@ -188,16 +195,16 @@ def main() -> int:
             pass  # replaying a file: keep going to the end
 
     if current:
-        rows.append((*current, index / fps))
+        rows.append((*current[:3], index / fps, current[3]))
     writer.release()
     cap.release()
     if not args.no_window:
         cv2.destroyAllWindows()
     with open(log_path, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
-        w.writerow(["who", "type", "start", "end"])
-        for who, kind, start, end in rows:
-            w.writerow([who, kind, f"{start:.2f}", f"{end:.2f}"])
+        w.writerow(["who", "type", "start", "end", "direction"])
+        for who, kind, start, end, direction in rows:
+            w.writerow([who, kind, f"{start:.2f}", f"{end:.2f}", direction])
     print(f"Wrote {video_path} ({index} frames, {index / fps:.1f}s) and {log_path} ({len(rows)} passes)")
     return check_log(log_path, video_path)
 

@@ -202,22 +202,44 @@ class Enroller:
 
     def enroll(self, data: bytes, name: str | None = None, face_index: int | None = None,
                add_to_person: int | None = None, allow_duplicate: bool = False,
-               source: str = "upload") -> EnrollResult:
+               source: str = "upload", angled: bool = False) -> EnrollResult:
         """Add a new person (or another photo of an existing one). Writes no attendance.
 
         ``source`` records where the photo came from: "upload" or "camera".
+        ``angled`` (switch angled_enrollment): an extra photo with the head turned on
+        purpose, added to an existing person. Its "head is turned" warning is dropped,
+        and it is refused if it looks more like someone else than like that person.
         """
+        if angled and not self.cfg.on("angled_enrollment"):
+            raise EnrollError("switched_off", "Angled photos are off (sideways.angled_enrollment).")
+        if angled and add_to_person is None:
+            raise EnrollError("no_person", "An angled photo is added to someone already enrolled.")
         if add_to_person is None and not (name or "").strip():
             raise EnrollError("no_name", "Please type the person's name.")
         analysis = self.analyze(data)
         idx, crop, vec = self._embed(analysis, face_index)
         warnings = analysis.infos[idx].warnings
+        if angled:
+            warnings = [w for w in warnings if "head is turned" not in w]
+            source = "upload_angled"
 
         if add_to_person is not None:
             person = self.db.get_person(add_to_person)
             if person is None:
                 raise EnrollError("no_person", "That person no longer exists.")
             pid, pname = person["id"], person["name"]
+            if angled and not allow_duplicate:
+                # A turned face matches less well; a template that looks MORE like someone
+                # else would hand that person this person's walk-bys. Refuse it.
+                scores = self.store.get().person_scores(vec)
+                mine = scores.pop(pid, -1.0)
+                if scores:
+                    other, s = max(scores.items(), key=lambda kv: kv[1])
+                    if s >= self.cfg.decision.duplicate_threshold and s > mine:
+                        raise EnrollError("looks_like_other",
+                                          f"This photo looks more like {self.store.get().names.get(other)} "
+                                          f"({s:.2f}) than like {pname} ({mine:.2f}). Not added.",
+                                          {"other": other, "score": round(s, 3), "own": round(mine, 3)})
         else:
             dup = None if allow_duplicate else self.find_duplicate(vec)
             if dup:

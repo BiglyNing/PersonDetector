@@ -114,3 +114,91 @@ should be reviewed.
 
 ## D26. Camera snapshot enrollment (overnight)
 - People page: "Add from the camera" enrolls the largest face in the current full-resolution frame through the same `Enroller.enroll` path (template source `camera`). No attendance is written. The multi-frame head-turn capture from the design is still not built.
+
+# Overnight session 2 (Nov 24): sideways walk-bys
+
+Entries marked **(night 2)** were made unattended by Claude Code and should be reviewed.
+
+## D27. Missing files and paths (night 2)
+- **Context:** the prompt names `config.yaml` and `~/.insightface/models/buffalo_l/det_10g.onnx`. Neither exists: the app has always run from `config.example.yaml`, and weights live in `models/buffalo_l/` (D9).
+- **Choice:** keep it that way. New settings go into `config.example.yaml` and `config.py` defaults; Step 0 used `models/buffalo_l/det_10g.onnx`. No `config.yaml` is created, so nothing silently overrides the example file.
+- **Why:** creating `config.yaml` tonight would change which file wins tomorrow; one less surprise before the recording.
+
+## D28. Challenge due date vs. "tomorrow I record the demo" (night 2)
+- **Context:** docs/CHALLENGE.pdf says "Due 11/23/2026"; tonight is Nov 24 and the prompt says the demo is recorded tomorrow.
+- **Choice:** follow the prompt's schedule (the challenge text defines *what* must be true, not the calendar of this session). Logged as a conflict, nothing in the build depends on it.
+
+## D29. How the profile and switches are wired (night 2)
+- **Options:** one boolean per feature; a profile only; a profile plus per-switch overrides.
+- **Choice:** `profile: baseline | upgraded` (top-level key, default baseline) plus a `sideways:` section where each switch is `null` (follow the profile), `true` or `false`. `config.UPGRADED_SWITCHES` lists what `upgraded` turns on; it is set from the stand-in measurements (docs/EVAL.md). `Config.on(name)` is the only place a switch is resolved.
+- **Why:** tomorrow Alex can flip one line to compare profiles, or one switch to isolate an effect, without editing code.
+
+## D30. Step 0 result and how extra detail is obtained (night 2)
+- The SCRFD ONNX input is symbolic (`[1, 3, '?', '?']`) and InsightFace 2.1 leaves `static_input_size` unset for it, so any (w, h) multiple of 32 is honoured; verified by recording the tensor inside `SCRFD.forward`.
+- **Choice:** live frame-shaped input 640x384 (switch `frame_shaped_input`); the rescan searches at native resolution (`rescan.det_long_side: 0`, 1920x1088 for 1080p), restricted to where there was motion or a detection, plus zoom crops (256x256 input) around faces. Tiles are implemented (`models.tile_regions`) and tested but not used, because a symbolic input makes them unnecessary.
+
+## D31. Weak detections: tracker only (night 2)
+- `weak_track_dets` lowers the detector threshold to `sideways.track_det_thresh` (0.25) for **tracking only**. The quality gate (`quality.min_det_score` 0.5) is unchanged, so a weak box can extend a track but is never embedded. With the rescan on, weak boxes are also requested (as activity triggers) but don't reach the tracker unless `weak_track_dets` is on.
+
+## D32. Decide-at-end uses only the evidence since the last reset (night 2)
+- **Options:** all crops of the track's lifetime; crops since the last reset.
+- **Choice:** since the last reset. A reset (overlap, re-acquisition, embedding jump) is exactly the point where the track id may have moved to someone else (rule 6); pooling across it could name the wrong person.
+- The final decision replays the crops in time order through the same `vote()` and `confirm()` (plus the rule-6 disagreement reset): `decide.decide_from_observations`.
+
+## D33. Activity windows and triggers (night 2)
+- A window runs from the first detection, track or doorway motion to `tail_s` (1 s) after the last, padded `pad_s` (0.5 s) on both sides. It is queued if it holds (a) a detection (any strength) not on a confirmed track segment, or (b) motion not explained by a confirmed person. (a) includes every track that ended unconfirmed.
+- "Explained motion": a moving blob whose centre lies within 1.5 face widths of a confirmed face box (about a body's half-width), within 0.3 s. Someone walking right beside a recognized person can be "explained" away; at 0.5 m apart and 3 m from the camera they are outside it. Logged as a known limit.
+- **Track segments, not track ids (bug found in replay):** ByteTrack gave visitor E the track id A had just used at the same spot; the engine reset the evidence correctly, but the trigger logic counted every box of "a track that was confirmed" as explained and released the window. Confirmation is now keyed by (track id, reset count).
+- Never skip a window because someone was recognized; inside the rescan, faces overlapping a confirmed live segment (IoU > 0.3, same moment) are skipped per face, and a rescan track naming someone already confirmed live on a different box at the same time is dropped as a conflict.
+
+## D34. Memory policy (night 2)
+- One limit `rescan.memory_mb` (400 MB) covers the rolling history and every queued job (pinned frames, and end-of-track crops). Order when over it: (1) trim unpinned history older than the newest 1 s; (2) drop the oldest queued window job as a whole, recorded in `dropped_passes` with its time span and logged as a warning; (3) if nothing is queued, drop the open window, recorded the same way. The newest second of history is never trimmed, because the vision thread pins those frames into the open window a moment after they arrive (found while writing the memory test: trimming them would have lost frames silently).
+
+## D35. Late check-ins (night 2)
+- Written through `AttendanceBook.record_late_checkin`: the same `UNIQUE(meeting_id, person_id)` upsert, `method='second_look'`, `delay_s` = seconds from when the person was last seen to the decision. If the person already has a row, only `last_seen` changes (score, thumbnail, method and first_seen stay). Old databases get the `delay_s` column by an `ALTER TABLE` migration.
+- UI: a `late_checkin` WebSocket event shows a green toast "checked in (late)" with the delay; the Attendance list marks the row "(second look)".
+
+## D36. The quality gate stays as it is, although the diagnosis points at it (night 2)
+- **Finding (stand-in only):** on the synthetic clip most small or turned passes failed at the quality gate (`small`, `blurry`), while the clearest aligned crop was still recognizable, sometimes clearly (C 0.81, margin 0.74).
+- **Choice:** don't change the gate tonight. The prompt keeps the embedding gate strict, synthetic faces are pasted photos (their box-to-face ratio and blur are not a real camera's), and lowering `min_face_px` / `min_sharpness` trades directly against wrong names. Both are config values; the diagnosis tool now reports "quality gate blocks a recognizable face" per pass, so real footage can settle it.
+
+## D37. Diagnosis tool choices (night 2)
+- Version A simulates the live loop's frame dropping from the detector times measured while caching on this machine (the next processed frame is the newest one captured by the time the previous one finished).
+- Version C rescans every frame (stride 1) at native resolution over each pass's padded window, with zoom crops and the usable-frame score, and no live information (no per-face skipping): it asks "could more detail find them", separately from the trigger logic.
+- "Correctly aligned" = the 5 landmarks fit the ArcFace template within 8 px (RMS, 112-px crop).
+- Passes that overlap in time (people walking together): rescan tracks are given to passes by elimination (a track confidently matching one of the people present goes to that pass, the rest to the remaining pass). Versions A and B are scored by name and time only.
+- Measurement hygiene: heavy jobs run one at a time (scripts/_night2_chain.ps1) because the cached detector times drive A's frame dropping; a first synthetic run that overlapped the test suite was discarded.
+
+## D38. Window length, JPEG quality and the stand-in clip's gaps (night 2)
+- `rescan.max_window_s` 12 s (was 20), `rescan.jpeg_quality` 85 (was 90): a 20 s window of real 1080p camera frames would pin ~180 MB by itself; real walk-bys last 2-5 s.
+- The synthetic crossing clip uses 2.5 s gaps between passes. The timing target ("a name soon after the person leaves, one person at a time") assumes separate arrivals; with 0.6 s gaps every pass merged into one window and the target could not be measured. Back-to-back arrivals are a real case too: they are slower (the window closes later) but not lost; this is a known limit, listed in the risks.
+
+## D39. Rescan cost controls (night 2)
+- `rescan.motion_min_frac` 0.0015 (was 0.004): measured on the synthetic clip, a 44-px walker's motion was 0.0022 and quiet frames 0.0000. A real camera has sensor noise; if windows open with nobody there, raise it (watch `second_look.jobs_done` in `/api/status` with an empty doorway).
+- The 'auto' search skips frames with no motion blob and no live box nearby (no full-frame fallback); predicted-position zoom crops only for tracks seen in the last 0.2 s.
+- **Why:** the queue must drain between arrivals; full-frame native searches of empty padding frames were most of the cost and never found anything.
+
+## D40. Inclusion rule includes drain time; trigger-focused rescan (night 2)
+- `eval_switches.py` fails a switch whose worker stays busy more than 30 s at a stretch (the prompt's "drains between arrivals", bounded like the worst-case late name).
+- The rescan only processes frames within `rescan.focus_pad_s` (1 s) of a trigger. Not a window skip: frames outside the spans contain only faces confirmed live and explained motion.
+- Not done: dropping jobs that wait too long. Memory pressure already drops whole jobs explicitly; a time-based drop would add a second way to lose a pass. Listed as a risk for busy doorways.
+
+## D41. What `profile: upgraded` turns on (night 2)
+- **Rule applied:** a switch is included only if it met every condition on all five stand-in sets (synthetic crossings; ChokePoint C2, C3; distant C2, C3) AND showed a measured benefit there. The prompt's conditions are necessary, not sufficient; a switch with no measured effect adds code paths and CPU before a recording for nothing.
+- **In:** `frame_shaped_input` (every condition met; simulated live rate ~18 -> ~28 fps; one extra live check-in on distant C3) and `rescan` (every condition met; recovered 1 + 1 + 2 passes on synthetic / distant C2 / distant C3 as late check-ins, nothing broken, no visitor named, worker idle again within ~10 s).
+- **Out:** `zoom_crops` (recovers the most on distant ChokePoint, but kept the worker busy 51 s at a stretch on plain ChokePoint C2: fails the drain rule); `usable_frame_score`, `mirror_live`, `weak_track_dets`, `decide_at_end` (identical outcomes to baseline on every set); `angled_enrollment` (not measurable without real turned-head photos; with none added it behaves exactly like baseline).
+- **The default stays `baseline`** regardless (prompt). All numbers are stand-in; S1 decides.
+
+## D42. Second-look worker: 4 ONNX threads, capture starts last (night 2)
+- `rescan.threads` 4 (was 2). Measured with the real threads on the synthetic clip: live 19.4 fps either way; worker busy at most 9.6 s at a stretch with 4 vs 38.7 s with 2; photo analysis during the run up to 242 ms vs 174 ms. This laptop has 12 logical processors; a slower demo laptop should re-run `scripts/realtime_check.py`.
+- `CrabCam.start()` opens the source, builds the engine and the second look (with its model copy), attaches the buffer hook, and only then starts capture. Before, the first seconds after launch went unprocessed while the model copy loaded.
+
+## D43. UI files are revalidated on every load (night 2)
+- `Cache-Control: no-cache` on `/` and `/static/*` (ETag makes it a cheap 304 locally).
+- **Why:** checking the new buttons in headless Edge, a browser profile that had opened CrabCam earlier kept running the old `app.js`; on demo day a tab from Nov 20-21 would silently miss the late-check-in toast. Not behind a switch: it changes how files are served, not what the camera decides.
+- Also found the same way: the People and Review pages rendered before `/api/status` arrived, so switch-dependent buttons were missing; both pages now load the status first.
+
+## D44. Head-turn gate off in config.yaml (Nov 24, Alex)
+- **Choice:** `quality.max_yaw_deg: 90` in `config.yaml` (the shipped `config.example.yaml` keeps 50). Alex's call: sideways walk-bys are one of the main scenarios, and with the 50 degree gate a real side view never reaches the recognizer.
+- **What still guards against wrong names:** `t_abs` 0.40, `lead` 0.08, R2's two agreeing votes. Side views of the same person usually score lower against a frontal photo, so most will simply not vote; the risk is a poorly aligned side crop scoring near 0.40 for the wrong person. Check the highest visitor score on S1 (`eval_clips.py`) before the demo.
+- **Side effect to watch:** with side views now embedded, a track that turns from frontal to side can trip the rule-6 reset (`decision.reset_disagree_cos` 0.25) and lose its frontal votes. The debug overlay shows resets per track ("embedding_jump").

@@ -97,6 +97,43 @@ uv run python scripts/bench.py
 
 See [docs/EVAL.md](docs/EVAL.md) for the protocol and results so far.
 
+## Sideways walk-bys: `profile: baseline | upgraded` (Nov 24)
+
+Everything added for people walking past sideways is behind switches, and
+**`profile: baseline` (the original pipeline) is the default**. In `config.yaml`:
+
+```yaml
+profile: upgraded          # turn on every switch that passed the stand-in checks
+sideways:
+  rescan: false            # ...but force any single switch off (or on) like this
+```
+
+| Switch | What it does |
+| --- | --- |
+| `frame_shaped_input` | live detector input 640x384 instead of 640x640 (same face sizes, about half the time) |
+| `usable_frame_score` | picks frames by sharpness x size x head turn x landmark fit x confidence |
+| `mirror_live` | averages each live embedding with its mirror image's |
+| `weak_track_dets` | weak boxes keep tracks alive (never embedded) |
+| `decide_at_end` | one more decision from all of a track's crops when it ends unconfirmed |
+| `rescan` | background second look at buffered full-resolution frames (in memory only) |
+| `zoom_crops` | the rescan re-detects on full-resolution crops around faces |
+| `angled_enrollment` | "Add turned-head photo" per person; walk-by crops in Review |
+
+A check-in from the second look arrives late (a green "checked in (late)" toast, marked
+"second look" on the Attendance page); it goes through the same rules and the same
+one-row-per-person record. `/api/status` shows the profile, every switch, the detector
+input size actually used, and the second look's queue, memory and any dropped passes.
+How it works: [docs/DESIGN.md](docs/DESIGN.md), "Sideways upgrade, Nov 24".
+
+Tools for real footage (record passes with `record_session.py`: keys `l`/`r` = crossing
+with a glance walking left/right, `j`/`k` = crossing in profile, `s` standing, `a` approaching):
+
+```bash
+uv run python scripts/diagnose_passes.py --session data/sessions/S1      # why each pass fails: A live / B end / C rescan
+uv run python scripts/eval_switches.py --session data/sessions/S1        # baseline vs each switch vs all, per pass
+uv run python scripts/realtime_check.py --clip data/sessions/S1/walk.avi --enroll data/sessions/S1/enroll --profile upgraded
+```
+
 ## Model licenses
 
 - **InsightFace** code is MIT, but the pretrained **buffalo_l** models

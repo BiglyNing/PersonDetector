@@ -74,9 +74,8 @@ def _headless(cfg, source: str, realtime: bool) -> int:
     from .runtime import run_headless
 
     def emit(msg: dict) -> None:
-        print(json.dumps({k: msg.get(k) for k in
-                          ("type", "ts", "track_id", "person_id", "name", "score", "new_row")}),
-              flush=True)
+        keys = ("type", "ts", "track_id", "person_id", "name", "score", "new_row", "delay_s", "source")
+        print(json.dumps({k: msg.get(k) for k in keys if k in msg}), flush=True)
 
     app = run_headless(cfg, source, emit, realtime=realtime)
     meeting = app.book.today()

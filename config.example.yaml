@@ -3,6 +3,12 @@
 # Thresholds are tuned on recorded session S1, then frozen. They are not
 # editable from the UI on purpose.
 
+# Night-2 sideways upgrade (docs/DESIGN.md "Sideways upgrade, Nov 24").
+# baseline = the Nov 20 pipeline exactly. upgraded = the switches listed in
+# config.UPGRADED_SWITCHES (those that passed every check on stand-in data,
+# docs/EVAL.md). Keep baseline until real footage says otherwise.
+profile: baseline
+
 camera:
   source: "0"          # camera index, or a video file path (or use --source)
   width: 1920
@@ -48,3 +54,30 @@ server:
   host: 127.0.0.1      # use 0.0.0.0 to let a phone on the same network upload
   port: 8000
   open_browser: true
+
+# Each switch: null = follow `profile`, true / false = force it on / off.
+sideways:
+  frame_shaped_input: null   # live detector input shaped like the frame: 640x384, not 640x640
+  usable_frame_score: null   # rank frames by sharpness x size x turn x landmark fit x confidence
+  mirror_live: null          # average each live crop's embedding with its mirror image's
+  weak_track_dets: null      # boxes down to track_det_thresh feed the tracker (never the embedder)
+  decide_at_end: null        # one more decision from all gated crops when a track ends unconfirmed
+  rescan: null               # background second look at buffered full-resolution frames
+  zoom_crops: null           # the rescan re-detects on full-resolution crops around faces
+  angled_enrollment: null    # "Add turned-head photo" and walk-by crops in Review
+  track_det_thresh: 0.25
+  end_crops_kept: 40
+  end_max_embeds: 16
+
+rescan:
+  buffer_s: 6.0              # rolling history of captured frames, JPEG bytes in memory (never on disk)
+  memory_mb: 400             # ONE limit for the history and every queued job; a forced drop is logged
+  det_long_side: 0           # 0 = search at the frame's native size (the detector accepts any size)
+  find_stride: 2             # full-resolution search every 2nd frame; zoom crops fill the gaps
+  max_embeds_per_track: 12
+  t_abs: null                # null = same as decision.t_abs (and lead / rule below)
+  lead: null
+  rule: null
+  threads: 4                 # ONNX threads for the rescan's own model copy (2 left the worker busy 38 s at a stretch)
+  yield_while_live: true     # pause while the live path has unconfirmed tracks (max 2 s at a time)
+  motion_roi: null           # doorway region for motion [x0, y0, x1, y1] fractions; null = detector.roi or all

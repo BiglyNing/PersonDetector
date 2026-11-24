@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import csv
 import io
+from datetime import datetime, timedelta
 
 from .db import Database, now_iso
 from .engine import EngineEvent
@@ -35,6 +36,24 @@ class AttendanceBook:
             thumb = self.db.save_image("attendance", event.crop, ".jpg")
         return self.db.upsert_attendance(meeting, event.person_id, now_iso(), event.score,
                                          thumb, "auto")
+
+    def record_late_checkin(self, person_id: int, score: float | None, crop,
+                            delay_s: float) -> bool:
+        """A second-look check-in (decide-at-end or rescan), ``delay_s`` after the person left.
+
+        Same UNIQUE(meeting, person) upsert as a live check-in, method 'second_look'.
+        Someone already present only gets last_seen updated. Returns True if new.
+        Only SecondLook outcomes, which passed the same vote + confirmation rules,
+        call this.
+        """
+        meeting = self.today()
+        seen_at = (datetime.now() - timedelta(seconds=max(0.0, delay_s))).isoformat(timespec="seconds")
+        if self._has_row(meeting, person_id):
+            return self.db.upsert_attendance(meeting, person_id, seen_at, None, None, "second_look",
+                                             touch_only=True)
+        thumb = self.db.save_image("attendance", crop, ".jpg") if crop is not None else None
+        return self.db.upsert_attendance(meeting, person_id, seen_at, score, thumb, "second_look",
+                                         delay_s=round(delay_s, 2), touch_only=True)
 
     def flag_disputed(self, event: EngineEvent) -> None:
         """A re-check after confirmation voted for someone else: flag the row for Review.

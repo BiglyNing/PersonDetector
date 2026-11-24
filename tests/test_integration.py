@@ -39,8 +39,12 @@ def table_counts(app) -> dict:
 
 # ------------------------------------------------------------------ enrollment only enrolls
 
-def test_upload_writes_no_attendance(make_app, synth):
-    app = make_app()
+PROFILES = ["baseline", "upgraded"]   # the judge's workflow must hold under both
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_upload_writes_no_attendance(make_app, synth, profile):
+    app = make_app(profile=profile)
     client = client_for(app)
     r = upload(client, synth["enroll"]["A"], "Ada")
     assert r.status_code == 200, r.text
@@ -69,8 +73,9 @@ def test_no_code_path_in_enroll_or_identify_writes_attendance(make_app, synth, m
     assert r.status_code == 200
 
 
-def test_upload_while_in_view_gives_exactly_one_row_after_confirmation(make_app, synth, models):
-    app = make_app(rule="R2")
+@pytest.mark.parametrize("profile", PROFILES)
+def test_upload_while_in_view_gives_exactly_one_row_after_confirmation(make_app, synth, models, profile):
+    app = make_app(rule="R2", profile=profile)
     client = client_for(app)
     reader = VideoFileReader(synth["clip"])
     app.engine = Engine(app.cfg, *models, app.store, reader.fps)
@@ -107,8 +112,9 @@ def test_upload_while_in_view_gives_exactly_one_row_after_confirmation(make_app,
     assert table_counts(app)["attendance"] == 1
 
 
-def test_leave_return_and_restart_keep_one_row(make_app, synth, models, data_dir):
-    app = make_app()
+@pytest.mark.parametrize("profile", PROFILES)
+def test_leave_return_and_restart_keep_one_row(make_app, synth, models, data_dir, profile):
+    app = make_app(profile=profile)
     client = client_for(app)
     assert upload(client, synth["enroll"]["A"], "Ada").status_code == 200
     app.db.close()
@@ -131,8 +137,9 @@ def test_leave_return_and_restart_keep_one_row(make_app, synth, models, data_dir
     second.db.close()
 
 
-def test_who_is_this_writes_nothing(make_app, synth):
-    app = make_app()
+@pytest.mark.parametrize("profile", PROFILES)
+def test_who_is_this_writes_nothing(make_app, synth, profile):
+    app = make_app(profile=profile)
     client = client_for(app)
     upload(client, synth["enroll"]["A"], "Ada")
     upload(client, synth["enroll"]["B"], "Ben")

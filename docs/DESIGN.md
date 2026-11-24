@@ -375,3 +375,108 @@ With AI tools, hand over this design and CLAUDE.md, ask for one module at a time
 - [pillow-heif Pillow plugin](https://pillow-heif.readthedocs.io/en/latest/pillow-plugin.html)
 
 Face sizes and blur figures are computed from stated assumptions: a 1920-px-wide frame, a 70° horizontal field of view, a 15 cm face and a 1.4 m/s walk.
+
+## Sideways upgrade, Nov 24
+
+Added by the second unattended night (Claude Code, Opus 5.5). Goal: more correct check-ins
+for people walking past sideways, with no wrong names. **Everything below is behind a
+switch, and `profile: baseline` (the Nov 20 pipeline exactly) stays the default** until real
+footage from the CrabBots room has been run through the same tools. Measurements and the
+per-pass differences are in docs/EVAL.md; every judgment call is in docs/DECISIONS.md (D27-D43).
+
+### Step 0: what detail can the detector use?
+
+SCRFD-10G's ONNX input is `[1, 3, ?, ?]`: symbolic. InsightFace 2.1 only forces a size for
+fixed-shape models, so any width and height that are multiples of 32 are honoured. Checked
+on the loaded model by recording the tensor inside `SCRFD.forward`, and through the running
+app (`/api/status` → `detector_input`). On this laptop, for a 1080p frame: 640x640 74 ms,
+640x384 39 ms (same face scale, no padding), 1280x736 155 ms, 1920x1088 (native) 334 ms.
+So the live path can use a frame-shaped input, and the rescan can search at native
+resolution directly; tiles are implemented and tested but not needed.
+
+### Diagnosis first: versions A, B, C
+
+`scripts/diagnose_passes.py` runs every pass in a pass log three ways:
+
+| Version | What it is | If only this one names the person |
+| --- | --- | --- |
+| A, live | today's pipeline, dropping the frames it can't keep up with on this machine (simulated from measured detector times) | (baseline) |
+| B, decide at the end | every frame at the live detector size, all gated crops kept, one more decision when the track ends | waiting for more evidence is enough |
+| C, rescan | the pass's frames searched again at native resolution with zoom crops, then decided | detail or detection is the problem |
+
+Plus the **clearest-crop check**: the most usable correctly aligned crop of the pass (from
+either detector, gated or not), embedded like an enrollment photo. If it fails, it's a
+recognition limit (angled enrollment helps, a longer buffer doesn't); if it is recognizable
+but the quality gate rejects it, the gate is the blocker. It also compares frame choice:
+the single most usable frame vs five spread in time vs the five most usable. Pass types:
+standing, approaching, crossing with a glance, crossing in sustained profile; crossing
+passes are reported per walking direction.
+
+### The switches
+
+```mermaid
+flowchart TD
+  CAP[Capture thread<br/>every frame] -->|newest frame| VIS[Vision thread<br/>live path]
+  CAP -->|every frame, never blocks| BUF[(Frame buffer<br/>JPEG bytes in memory<br/>one memory limit)]
+  VIS -->|results| WIN[Activity windows<br/>triggers]
+  WIN -->|pin frames, queue job| Q[(Job queue)]
+  VIS -->|track ended unconfirmed| Q
+  Q --> WRK[Second-look worker<br/>own ONNX sessions, 4 threads<br/>yields to the live path]
+  BUF --> WRK
+  WRK -->|same vote + confirmation| LATE[Late check-in<br/>same UNIQUE upsert<br/>method second_look + delay]
+```
+
+| Switch | Where | What it does |
+| --- | --- | --- |
+| `frame_shaped_input` | live | detector input 640x384 for a 16:9 frame instead of 640x640: same face sizes, ~half the detector time, so more frames processed |
+| `usable_frame_score` | live + rescan | one score per frame: size x sharpness x sqrt(cos yaw) x landmark fit x detector confidence. The landmark fit (RMS misfit of the 5 points to the ArcFace template after the best similarity transform) catches profiles and bad landmarks; the gentler turn factor lets a sharp three-quarter view beat a blurry frontal one |
+| `mirror_live` | live + rescan | each crop's embedding averaged with its mirror image's, as enrollment already does |
+| `weak_track_dets` | live | boxes down to 0.25 confidence reach the tracker (ByteTrack's second pass keeps blurred profiles on their track); the embedding gate (`min_det_score` 0.5) is unchanged |
+| `decide_at_end` | worker | a track keeps its gated crops (since its last reset, max 40); if it ends unconfirmed, the worker embeds the unembedded ones (max 16, most usable first) and replays all of them through the same vote and confirmation rule |
+| `rescan` | capture + worker | the background second look (below) |
+| `zoom_crops` | worker | inside the rescan, re-detect on a full-resolution crop (2.2x the face, 256x256 input) around each face for better landmarks, and around each track's predicted position on in-between frames |
+| `angled_enrollment` | UI + API | "Add turned-head photo" per person (refused if it looks more like someone else); Review offers rescan walk-by crops with "Add this walk-by crop to <name>", only on a click |
+
+### How rescans are triggered
+
+An **activity window** runs from the first sign of activity (a detection of any strength, a
+track, or motion in the doorway region by frame differencing on a 160-px grey copy) to 1 s
+after the last, padded 0.5 s on both sides. Its frames are pinned as it grows. When it
+closes it is queued if anything in it was not recognized live:
+
+- a detection, even a weak one, that never belonged to a confirmed track *segment* (a
+  segment ends at an evidence reset; this covers every track that ended unconfirmed), or
+- motion that no confirmed person explains (a blob more than 1.5 face widths from every
+  confirmed face: someone the live path never detected).
+
+A window is never skipped because someone in it was recognized. Inside the rescan, faces on
+a live-confirmed segment are skipped **per face**, and a rescan track that names someone the
+live path confirmed on a different box at the same moment is dropped as a conflict.
+
+The rescan: full-resolution search every 2nd frame, limited to where there was motion or a
+live detection; zoom crops; a centre-distance tracker that tolerates gaps (a small fast face
+moves more than its own width between search frames, so IoU can't link it); the same quality
+gate; up to 12 embeddings per track (most usable, at least 0.1 s apart); vote and confirm
+with `rescan.t_abs / lead / rule` (default: the live values).
+
+### Memory and drops
+
+Frames are JPEG bytes in memory, never on disk. **One limit** (`rescan.memory_mb`, 400 MB)
+covers the rolling history (6 s) and every queued job. A queued window pins its frames, so
+they survive however long it waits. Over the limit: unpinned history older than the newest
+second is trimmed first; then the oldest queued job is dropped **as a whole**, logged as a
+warning and listed in `/api/status` → `second_look.dropped_passes` with its time span
+(nothing disappears silently). The worker uses its own ONNX sessions with 4 threads, pauses
+while the live path has unconfirmed tracks (never more than 2 s at a time, so the queue
+drains between arrivals), and writes late check-ins through the same
+`UNIQUE(meeting_id, person_id)` upsert with `method = 'second_look'` and the delay. Someone
+already present only gets `last_seen` updated. The UI shows a green "checked in (late)" toast.
+
+### Why baseline stays the default
+
+Every number tonight comes from stand-in data: synthetic clips made from sample photos
+(which cannot show a real side view) and ChokePoint (real faces, but people walking towards
+the cameras, enrolled from the same session). None of it shows how this camera, in this
+room, recognizes CrabBots teammates walking past in profile. The switches only become the
+default after `diagnose_passes.py` and `eval_switches.py` run on real clips and show
+recovered misses, no broken passes and no visitor named.

@@ -81,6 +81,15 @@ def create_app(app_state: CrabCam, start_workers: bool = True) -> FastAPI:
     api = FastAPI(title="CrabCam", lifespan=lifespan)
     api.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
 
+    @api.middleware("http")
+    async def revalidate_ui(request, call_next):
+        # The browser must re-check the UI files on every load (cheap: ETag), or a tab that
+        # opened an older CrabCam keeps running old JavaScript after an update (found on Nov 24).
+        response = await call_next(request)
+        if request.url.path == "/" or request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
     # ------------------------------------------------------------- pages
 
     @api.get("/", include_in_schema=False)
@@ -184,10 +193,12 @@ def create_app(app_state: CrabCam, start_workers: bool = True) -> FastAPI:
 
     @api.post("/api/people/{person_id}/photos")
     async def add_photo(person_id: int, file: UploadFile = File(...),
-                        face_index: int | None = Form(None)):
+                        face_index: int | None = Form(None), angled: bool = Form(False)):
+        """Another photo of an existing person; ``angled`` = a turned-head photo (switch)."""
         data = await _read_upload(file)
         try:
-            result = await asyncio.to_thread(cc.enroller.enroll, data, None, face_index, person_id)
+            result = await asyncio.to_thread(cc.enroller.enroll, data, None, face_index, person_id,
+                                             False, "upload", angled)
         except EnrollError as exc:
             return _error(exc)
         return asdict(result)

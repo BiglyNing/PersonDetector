@@ -58,8 +58,9 @@ CREATE TABLE IF NOT EXISTS attendance (
     last_seen      TEXT NOT NULL,
     best_score     REAL,
     thumbnail_path TEXT,
-    method         TEXT NOT NULL,          -- auto | manual
+    method         TEXT NOT NULL,          -- auto | manual | second_look
     flagged        INTEGER NOT NULL DEFAULT 0,  -- a later re-check disagreed
+    delay_s        REAL,                   -- second_look: seconds after the person left
     UNIQUE (meeting_id, person_id)
 );
 CREATE TABLE IF NOT EXISTS sightings (
@@ -92,7 +93,14 @@ class Database:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.executescript(SCHEMA)
+        self._migrate()
         self.conn.commit()
+
+    def _migrate(self) -> None:
+        """Add columns introduced after a database was created (keeps old data)."""
+        cols = {r[1] for r in self.conn.execute("PRAGMA table_info(attendance)").fetchall()}
+        if "delay_s" not in cols:
+            self.conn.execute("ALTER TABLE attendance ADD COLUMN delay_s REAL")
 
     def close(self) -> None:
         with self._lock:
@@ -216,25 +224,29 @@ class Database:
     # ------------------------------------------------------------- attendance
 
     def upsert_attendance(self, meeting_id: int, person_id: int, seen_at: str,
-                          score: float | None, thumbnail_path: str | None, method: str) -> bool:
+                          score: float | None, thumbnail_path: str | None, method: str,
+                          delay_s: float | None = None, touch_only: bool = False) -> bool:
         """Insert the row, or update last_seen / best_score if it exists.
 
         Returns True if a new row was created. UNIQUE(meeting_id, person_id)
         guarantees one row per person per meeting even across restarts.
+        ``touch_only`` (late second-look check-ins): an existing row only gets
+        its last_seen updated, nothing else.
         """
         with self._lock:
             existed = self.conn.execute(
                 "SELECT 1 FROM attendance WHERE meeting_id = ? AND person_id = ?",
                 (meeting_id, person_id)).fetchone() is not None
-            self.conn.execute("""
-                INSERT INTO attendance (meeting_id, person_id, first_seen, last_seen,
-                                        best_score, thumbnail_path, method)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT (meeting_id, person_id) DO UPDATE SET
-                    last_seen  = excluded.last_seen,
+            on_conflict = ("last_seen = MAX(attendance.last_seen, excluded.last_seen)" if touch_only else
+                           """last_seen  = excluded.last_seen,
                     best_score = MAX(COALESCE(attendance.best_score, -1),
-                                     COALESCE(excluded.best_score, -1))""",
-                (meeting_id, person_id, seen_at, seen_at, score, thumbnail_path, method))
+                                     COALESCE(excluded.best_score, -1))""")
+            self.conn.execute(f"""
+                INSERT INTO attendance (meeting_id, person_id, first_seen, last_seen,
+                                        best_score, thumbnail_path, method, delay_s)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (meeting_id, person_id) DO UPDATE SET {on_conflict}""",
+                (meeting_id, person_id, seen_at, seen_at, score, thumbnail_path, method, delay_s))
             self.conn.commit()
             return not existed
 

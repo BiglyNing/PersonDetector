@@ -67,8 +67,9 @@ def make_app(models, data_dir):
 
     apps = []
 
-    def make(source: str = "none", **decision):
-        cfg = config_from_dict({"paths": {"data_dir": str(data_dir)}})
+    def make(source: str = "none", profile: str = "baseline", subdir: str | None = None, **decision):
+        where = data_dir / subdir if subdir else data_dir   # subdir: a second, separate app
+        cfg = config_from_dict({"paths": {"data_dir": str(where)}, "profile": profile})
         for k, v in decision.items():
             setattr(cfg.decision, k, v)
         app = CrabCam(cfg, source=source, models=models)

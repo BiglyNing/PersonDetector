@@ -9,13 +9,15 @@ from __future__ import annotations
 
 import time
 
+import pytest
 from fastapi.testclient import TestClient
 
 from crabcam.server import create_app
 
 
-def test_upload_while_running_then_checkin_arrives_on_websocket(make_app, synth):
-    app = make_app(source=str(synth["clip"]))
+@pytest.mark.parametrize("profile", ["baseline", "upgraded"])
+def test_upload_while_running_then_checkin_arrives_on_websocket(make_app, synth, profile):
+    app = make_app(source=str(synth["clip"]), profile=profile)
     with TestClient(create_app(app, start_workers=True)) as client:   # starts the threads
         with client.websocket_connect("/events") as ws:
             assert ws.receive_json()["type"] == "status"
@@ -33,6 +35,12 @@ def test_upload_while_running_then_checkin_arrives_on_websocket(make_app, synth)
             assert "tracks" in got
         status = client.get("/api/status").json()
         assert status["present"] == 1 and status["source_kind"] == "video"
+        # Step 0, checked through the running app: the tensor the live detector really
+        # received. The test clip is 960x540: square 640x640, or frame-shaped 640x384.
+        assert status["profile"] == profile
+        shaped = app.cfg.on("frame_shaped_input")
+        assert status["detector_input"] == ([640, 384] if shaped else [640, 640])
+        assert status["switches"]["frame_shaped_input"] == shaped
         deadline = time.monotonic() + 3          # fps is measured over 1 s windows
         while status["capture_fps"] == 0 and time.monotonic() < deadline:
             time.sleep(0.2)
