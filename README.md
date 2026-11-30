@@ -1,3 +1,7 @@
+## Demo
+
+https://github.com/user-attachments/assets/30528b22-3878-4de5-9ba7-b915e587f069
+
 ﻿# CrabCam 🦀
 
 A camera at the door that takes attendance for the CrabBots FRC team. It
