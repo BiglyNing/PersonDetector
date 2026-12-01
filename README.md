@@ -1,167 +1,98 @@
+# CrabCam 
+
+CrabCam is a camera at the door that takes attendance for the CrabBots FRC team. It recognizes people who stand in front of it or walk past it. You can add anyone by uploading one clear photo while it runs. 
+
+Everything runs on one laptop. The face models run on the CPU, attendance is saved in a SQLite file, and you control it from a web page. Nothing leaves the machine.
+
 ## Demo
 
 https://github.com/user-attachments/assets/30528b22-3878-4de5-9ba7-b915e587f069
 
-﻿# CrabCam 🦀
+This is CrabCam running live on a real camera. It shows how accurately and quickly it recognizes people in front-on shots, blurry shots, and sideways shots.
 
-A camera at the door that takes attendance for the CrabBots FRC team. It
-recognizes people standing in front of it or walking past, and anyone can be
-added by uploading **one clear photo** while it runs: no training, no restart.
-
-Everything runs on one laptop: pretrained face models on the CPU, a SQLite file,
-and a web page. No cloud services, nothing leaves the machine.
-
-## Quick start (three commands)
+## Quick start
 
 ```bash
-# 1. Install uv (one time). Windows PowerShell:
+# 1. Install uv (one time)
+# Windows PowerShell
 powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-#    macOS / Linux:  curl -LsSf https://astral.sh/uv/install.sh | sh
+# macOS or Linux
+curl -LsSf https://astral.sh/uv/install.sh | sh
 
 # 2. Get the code
-git clone <this repo> crabcam && cd crabcam
+git clone https://github.com/BiglyNing/PersonDetector.git crabcam
+cd crabcam
 
-# 3. Run it (installs pinned dependencies, downloads the face models once, opens the browser)
+# 3. Run it
 uv run crabcam
 ```
 
-Open <http://localhost:8000> if the browser doesn't open by itself. The first
-start downloads the InsightFace `buffalo_l` models (about 280 MB) into `models/`.
+The last command installs everything, downloads the face models once, and opens the browser. If the browser does not open by itself, go to <http://localhost:8000>. The first start downloads about 280 MB of models into the `models/` folder.
 
-### No webcam? Run it on a video
+### No webcam?
+
+You can run CrabCam on a video instead.
 
 ```bash
-uv run python scripts/make_synthetic.py                  # builds data/synthetic/standard.mp4
-uv run crabcam --source data/synthetic/standard.mp4      # any .mp4/.avi works
+uv run python scripts/make_synthetic.py
+uv run crabcam --source data/synthetic/standard.mp4
 ```
 
-Then drag `data/synthetic/enroll/A.jpg` onto **Add a person**, type a name, and
-watch the box turn green when that face comes round in the video.
+Then drag `data/synthetic/enroll/A.jpg` onto **Add a person** and type a name. Watch the box turn green when that face comes around in the video. Any .mp4 or .avi file works as a source.
 
 ### Other ways to run
 
 | Command | What it does |
 | --- | --- |
-| `uv run crabcam --source 1` | Use camera 1 instead of 0 |
-| `uv run crabcam run --source clip.mp4 --headless` | No UI; prints each check-in as a JSON line |
-| `uv run crabcam enroll --name "Ada" photo.jpg` | Enroll from the command line |
-| `uv run pytest` | Run the tests (about 2 minutes; they use the real models) |
+| `uv run crabcam --source 1` | Uses camera 1 instead of camera 0 |
+| `uv run crabcam run --source clip.mp4 --headless` | Runs without the web page and prints each check-in |
+| `uv run crabcam enroll --name "Ada" photo.jpg` | Adds a person from the command line |
+| `uv run pytest` | Runs the tests, which take about 2 minutes |
 
-Settings live in `config.yaml` (copy `config.example.yaml`). Use
-`server.host: 0.0.0.0` to let a phone on the same network open the page and upload.
+Settings live in `config.yaml`. Start by copying `config.example.yaml`. If you set `server.host` to `0.0.0.0`, a phone on the same network can open the page and upload photos.
 
 ## Using it
 
-- **Live**: the kiosk view. Boxes are white while scanning, **amber** with a
-  provisional name, and **green** once the person is confirmed and checked in
-  (a toast pops up). Press **D** for the read-only debug overlay: best score,
-  runner-up, lead, votes and quality per face.
-- **Add a person**: drop a photo (JPEG, PNG or iPhone HEIC), type the name,
-  click Add. If the photo has several faces, click the right one. If the face
-  looks like someone already enrolled, you're asked whether to add it as
-  another photo of them.
-- **Who is this?**: drop a photo to see who it matches. It writes nothing.
-- **People**: everyone enrolled; add photos, rename, delete (deletes their
-  photos and records too), or mark present. **Add from the camera** enrolls
-  whoever is standing alone in front of the camera, from a snapshot.
-- **Attendance**: today's list and past meetings; mark present, remove,
-  move a row to the right person, export CSV.
-- **Review**: faces the camera couldn't name and check-ins a later look
-  disagreed with. You can add a face crop to a person, but only by clicking.
+**Live** is the main camera view. A box is white while CrabCam is still scanning a face. It turns amber when it has a likely name and green once the person is confirmed and checked in. A pop-up also appears for each check-in. Press **D** to show the debug overlay with the scores behind each decision.
+
+**Add a person** is where you enroll someone. Drop in a photo and type their name. JPEG, PNG, and iPhone HEIC photos all work. If the photo has more than one face, click the right one. If the face looks like someone already enrolled, CrabCam asks whether it is another photo of that person.
+
+**Who is this?** tells you who a photo matches. It does not record anything.
+
+**People** lists everyone who is enrolled. You can add photos, rename people, mark them present, or delete them. Deleting a person also deletes their photos and records. You can also enroll whoever is standing alone in front of the camera.
+
+**Attendance** shows today's list and past meetings. You can mark people present, fix mistakes, and export a CSV.
+
+**Review** holds faces the camera could not name. You can add one of these faces to a person's photos with a click.
 
 ## How it works
 
 ```
-camera -> capture thread (keeps only the newest frame)
-       -> detect faces (SCRFD-10G, optional doorway crop before downscaling)
-       -> track (ByteTrack: one ID per person across frames)
-       -> quality gate (size, sharpness, head turn) -> align 112x112 -> embed (ArcFace R50)
-       -> per person: best match over their photos; vote if score >= T_ABS
-          and (with 2+ people) it leads the runner-up by LEAD
-       -> confirm (default R2: two agreeing votes >= 0.3 s apart) -> attendance row
+camera -> keep only the newest frame
+       -> find faces (SCRFD-10G)
+       -> follow each person across frames (ByteTrack)
+       -> skip faces that are too small, blurry, or turned away
+       -> turn each face into a list of numbers (ArcFace R50)
+       -> compare those numbers with every enrolled photo
+       -> check someone in after two matching looks
 ```
 
-Decisions are made per tracked person, not per frame. An attendance row is
-written only when a confirmation rule fires, and `UNIQUE(meeting, person)` keeps
-it to one row per person per meeting, even across restarts. Uploading a photo
-only adds it to the in-memory gallery; people already in view are re-matched,
-but they still have to pass the same confirmation rule. Full design:
-[docs/DESIGN.md](docs/DESIGN.md). Decision log: [docs/DECISIONS.md](docs/DECISIONS.md).
+CrabCam reads the camera in its own thread and only ever works on the newest frame. This keeps it live even when a frame takes a while to process.
 
-## Measuring it
+Next it finds every face in the frame with a face detector called SCRFD. A tracker called ByteTrack then gives each person an ID and follows them from frame to frame. Because of this, CrabCam makes decisions about people instead of single frames.
 
-Accuracy is measured on recorded sessions, not guessed:
+Not every frame of a face is useful. A quality check skips faces that are too small, too blurry, or turned too far away. The faces that pass get lined up to the same size and position.
 
-```bash
-uv run python scripts/record_session.py --session data/sessions/S1 --people "Ada,Ben" --visitors "V1"
-uv run python scripts/eval_clips.py --tune data/sessions/S1 --test data/sessions/S2
-uv run python scripts/compare_models.py --tune data/sessions/S1 --test data/sessions/S2
-uv run python scripts/bench.py
-```
+A recognition model called ArcFace turns each lined-up face into a list of 512 numbers. Two photos of the same person give lists that are close together. Photos of different people give lists that are far apart. CrabCam compares each face against every enrolled photo and scores each person by their best-matching photo.
 
-See [docs/EVAL.md](docs/EVAL.md) for the protocol and results so far.
+A match only counts as a vote if its score is high enough. When more than one person is enrolled, the best person also has to beat the second-best person by a clear margin. This stops CrabCam from guessing between two people who look alike.
 
-## Sideways walk-bys: `profile: baseline | upgraded` (Nov 24)
+One vote is not enough to check someone in. CrabCam waits for two votes that agree and are at least 0.3 seconds apart. A single bad frame can never record attendance this way.
 
-Everything added for people walking past sideways is behind switches, and
-**`profile: baseline` (the original pipeline) is the default**. In `config.yaml`:
+Each person gets at most one attendance row per meeting. This stays true even if they walk past many times or the app restarts.
 
-```yaml
-profile: upgraded          # turn on every switch that passed the stand-in checks
-sideways:
-  rescan: false            # ...but force any single switch off (or on) like this
-```
+When you upload a new photo, CrabCam adds it right away without retraining. People already in view get compared again, but they still have to pass the same two-vote rule.
 
-| Switch | What it does |
-| --- | --- |
-| `frame_shaped_input` | live detector input 640x384 instead of 640x640 (same face sizes, about half the time) |
-| `usable_frame_score` | picks frames by sharpness x size x head turn x landmark fit x confidence |
-| `mirror_live` | averages each live embedding with its mirror image's |
-| `weak_track_dets` | weak boxes keep tracks alive (never embedded) |
-| `decide_at_end` | one more decision from all of a track's crops when it ends unconfirmed |
-| `rescan` | background second look at buffered full-resolution frames (in memory only) |
-| `zoom_crops` | the rescan re-detects on full-resolution crops around faces |
-| `angled_enrollment` | "Add turned-head photo" per person; walk-by crops in Review |
+If the main face models fail to load, CrabCam switches to lighter OpenCV models called YuNet and SFace. A setting in `config.yaml` also turns on extra help for people walking past sideways. This includes a second look at sharper saved frames, which can check someone in a few seconds late.
 
-A check-in from the second look arrives late (a green "checked in (late)" toast, marked
-"second look" on the Attendance page); it goes through the same rules and the same
-one-row-per-person record. `/api/status` shows the profile, every switch, the detector
-input size actually used, and the second look's queue, memory and any dropped passes.
-How it works: [docs/DESIGN.md](docs/DESIGN.md), "Sideways upgrade, Nov 24".
-
-Tools for real footage (record passes with `record_session.py`: keys `l`/`r` = crossing
-with a glance walking left/right, `j`/`k` = crossing in profile, `s` standing, `a` approaching):
-
-```bash
-uv run python scripts/diagnose_passes.py --session data/sessions/S1      # why each pass fails: A live / B end / C rescan
-uv run python scripts/eval_switches.py --session data/sessions/S1        # baseline vs each switch vs all, per pass
-uv run python scripts/realtime_check.py --clip data/sessions/S1/walk.avi --enroll data/sessions/S1/enroll --profile upgraded
-```
-
-## Model licenses
-
-- **InsightFace** code is MIT, but the pretrained **buffalo_l** models
-  (SCRFD-10G, ArcFace R50) are for **non-commercial research use only**. That
-  fits a student challenge; a permanent team install should re-check the terms
-  or switch to the OpenCV models below.
-- **YuNet** (face detector, OpenCV Zoo) is **MIT**; **SFace** (recognizer,
-  OpenCV Zoo) is **Apache 2.0**. Set `detector.backend: opencv` in
-  `config.yaml` to use them. CrabCam also falls back to them automatically if
-  InsightFace fails to load.
-
-## Privacy
-
-CrabCam stores biometric data about teammates, most of them minors. So:
-
-- Enrollment is opt-in, with a mentor's sign-off. Don't enroll anyone who hasn't agreed.
-- Everything stays on this laptop: no cloud APIs, no uploads, no CDN.
-- It stores face vectors, small face crops and check-in thumbnails, never video.
-  (The optional evaluation recordings in `data/sessions/` are video; delete
-  them when the evaluation is done.)
-- Faces the camera couldn't name wait on the Review page; dismissing (or resolving)
-  one deletes its crop and vector.
-- `data/` and `models/` are in `.gitignore`: no face or database ever goes to GitHub.
-- **Delete** on the People page removes the person, their photos, vectors and
-  attendance records.
-- A held-up photo of a teammate can check them in: there is no liveness
-  check yet. Don't use CrabCam where that matters.
+More detail is in [docs/DESIGN.md](docs/DESIGN.md) and [docs/DECISIONS.md](docs/DECISIONS.md).
